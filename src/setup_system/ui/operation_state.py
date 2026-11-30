@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 
-from setup_system_sdk.enums.operation import OperationState
+from setup_system_sdk.contracts.enums.operation import OperationState
 
 
 @dataclass(frozen=True)

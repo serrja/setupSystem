@@ -13,7 +13,6 @@ import typer
 def main(dist: Annotated[Path, typer.Argument()]) -> None:
     dist = dist.resolve()
     checker = Path(__file__).with_name("verify-installed.py").resolve()
-    (theme,) = dist.glob("setup_system_desktop_theme-*.whl")
     (sdk,) = dist.glob("setup_system_sdk-*.whl")
     (host,) = [
         p
@@ -30,6 +29,8 @@ def main(dist: Annotated[Path, typer.Argument()]) -> None:
                 "export",
                 "--locked",
                 "--no-dev",
+                "--package",
+                "setup-system",
                 "--no-emit-workspace",
                 "--no-header",
                 "--output-file",
@@ -57,7 +58,6 @@ def main(dist: Annotated[Path, typer.Argument()]) -> None:
                 "copy",
                 "--python",
                 str(python),
-                str(theme),
                 str(sdk),
                 str(host),
             ],

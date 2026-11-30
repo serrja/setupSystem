@@ -6,23 +6,20 @@ import sys
 from importlib.resources import files as package_files
 from pathlib import Path
 
+from setup_system_debian_platform import xkb
 from setup_system_desktop_theme.rendering import desktop_context, render_desktop
-from setup_system_sdk.blocking import run_sync
-from setup_system_sdk.context import PluginContext
-from setup_system_sdk.enums.lifecycle import LifecycleAction
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.enums.resources import ResourceOwnership
-from setup_system_sdk.files.assets import (
-    PublishedAssets,
-    desktop_directories,
-)
-from setup_system_sdk.plugin import PluginSettings
-from setup_system_sdk.processes import run_command
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.operation import Plan, Resource, Result
+from setup_system_sdk.adapters.blocking import run_sync
+from setup_system_sdk.configuration.settings import PluginSettings
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.enums.resources import ResourceOwnership
+from setup_system_sdk.contracts.operations import Plan, Result
+from setup_system_sdk.contracts.resources import Resource
+from setup_system_sdk.operations.files.directories import user_directories
+from setup_system_sdk.runtime.context import PluginContext
+from setup_system_sdk.runtime.services import ActionServices
 
-from setup_plugin_hyprland.adapters import xkb
-from setup_plugin_hyprland.enums import PluginAction
+from setup_plugin_hyprland.enums import PluginAction, ResourceKind
 from setup_plugin_hyprland.models import Display
 from setup_plugin_hyprland.settings import Settings
 
@@ -32,17 +29,10 @@ from .models import MonitorLayout
 FOLDER = Path(str(package_files("setup_plugin_hyprland").joinpath("resources")))
 
 
-class PluginActions(PublishedAssets):
+class PluginActions(ActionServices):
     executable = "/usr/bin/Hyprland"
 
     package_folder = FOLDER
-
-    file_actions = frozenset(
-        (
-            LifecycleAction.CONFIGURE,
-            PluginAction.SAVE_MONITOR,
-        )
-    )
 
     def mode(self, path: Path) -> int:
         return 0o700 if path.suffix in {".sh", ".py"} or path.name == "start-hyprland" else 0o600
@@ -50,14 +40,14 @@ class PluginActions(PublishedAssets):
     def files(self, action_id: str, settings: PluginSettings, inputs: Inputs) -> dict[Path, bytes]:
         if not isinstance(settings, Settings):
             raise ValueError("Expected Hyprland settings.")
-        paths = desktop_directories()
+        paths = user_directories()
         directory = paths["config"] / "hypr/setup-system"
         context = desktop_context(paths)
         if action_id == PluginAction.SAVE_MONITOR:
             if not isinstance(inputs, Display):
                 raise ValueError("Expected a reviewed monitor layout.")
             layout = MonitorLayout.model_validate(inputs.model_dump())
-            validate_layouts((layout,))
+            validate_layouts(self.io, (layout,))
             return {directory / "monitors.lua": (layout.rule() + "\n").encode()}
         xkb.validate_layouts(settings.keyboard)
         context.update(
@@ -91,13 +81,18 @@ class PluginActions(PublishedAssets):
             result[dest] = render_desktop(assets / name, context)
         return result
 
-    def prepare(self, action_id: str, settings: PluginSettings, inputs: Inputs) -> Plan:
-        if action_id != PluginAction.TEST_MONITOR:
-            return super().prepare(action_id, settings, inputs)
-        if not isinstance(inputs, Display):
-            raise ValueError("Select a connected output and mode.")
+    async def plan_monitor_test(
+        self,
+        action_id: str,
+        settings: PluginSettings,
+        inputs: Inputs,
+        context: PluginContext | None,
+    ) -> Plan:
+        return await run_sync(self.monitor_test, Display.model_validate(inputs.model_dump()))
+
+    def monitor_test(self, inputs: Display) -> Plan:
         selected = MonitorLayout.model_validate(inputs.model_dump())
-        (original,) = validate_layouts((selected,))
+        (original,) = validate_layouts(self.io, (selected,))
         if original == selected:
             return Plan(outcome=Outcome.NO_CHANGES, summary="Output already uses this mode.")
         return Plan(
@@ -105,7 +100,7 @@ class PluginActions(PublishedAssets):
             warnings=["The output may go dark temporarily. The original layout will be restored."],
             resources=[
                 Resource(
-                    kind="display",
+                    kind=ResourceKind.DISPLAY,
                     identity=selected.output,
                     before=original.model_dump_json(),
                     after=original.model_dump_json(),
@@ -114,44 +109,47 @@ class PluginActions(PublishedAssets):
             ],
         )
 
-    def mutate(
-        self, action_id: str, settings: PluginSettings, inputs: Inputs, plan: Plan
+    async def execute_monitor_test(
+        self,
+        action_id: str,
+        settings: PluginSettings,
+        inputs: Inputs,
+        plan: Plan,
+        context: PluginContext,
     ) -> Result:
-        if action_id != PluginAction.TEST_MONITOR:
-            return super().mutate(action_id, settings, inputs, plan)
-        run_command(
+        return await run_sync(self.test_monitor, Display.model_validate(inputs.model_dump()), plan)
+
+    def test_monitor(self, inputs: Display, plan: Plan) -> Result:
+        self.io.command(
             [sys.executable, "-I", "-B", "-m", "setup_plugin_hyprland.displays"],
             input=inputs.model_dump_json(),
-            discard_output=True,
+            stream_output=True,
             check=True,
         )
         return Result(
             outcome=Outcome.COMPLETE, message="Temporary test finished.", resources=plan.resources
         )
 
-    async def verify(
+    async def observe_monitor(
         self,
         plan: Plan,
         settings: PluginSettings,
         inputs: Inputs,
         context: PluginContext | None = None,
     ) -> Result:
-        if plan.resources and plan.resources[0].kind == "display":
-            row = plan.resources[0]
-            facts = await run_sync(discover_outputs)
-            restored = any(
-                output.current.output == row.identity
-                and output.current.model_dump_json() == row.after
-                for output in facts
-            )
-            return Result.observed(
-                outcome=Outcome.COMPLETE if restored else Outcome.PARTIAL,
-                message="Original output mode restored."
-                if restored
-                else "Inspect the output layout.",
-                resources=plan.resources,
-            )
-        return await super().verify(plan, settings, inputs)
+        if not plan.resources and plan.outcome is Outcome.NO_CHANGES:
+            return Result(outcome=Outcome.NO_CHANGES, message=plan.summary)
+        row = plan.resource(ResourceKind.DISPLAY)
+        facts = await run_sync(discover_outputs, self.io)
+        restored = any(
+            output.current.output == row.identity and output.current.model_dump_json() == row.after
+            for output in facts
+        )
+        return Result.observed(
+            outcome=Outcome.COMPLETE if restored else Outcome.PARTIAL,
+            message="Original output mode restored." if restored else "Inspect the output layout.",
+            resources=plan.resources,
+        )
 
     async def choices(
         self,
@@ -165,7 +163,7 @@ class PluginActions(PublishedAssets):
             return [name for name in names if query.casefold() in name][:128]
         if provider not in ("outputs", "modes"):
             return []
-        outputs = await run_sync(discover_outputs)
+        outputs = await run_sync(discover_outputs, self.io)
         options = (
             {x.current.output for x in outputs}
             if provider == "outputs"

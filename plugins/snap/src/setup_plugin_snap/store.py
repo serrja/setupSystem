@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Literal
+from enum import StrEnum
 
 import httpx
 import yaml
 from pydantic import BaseModel, Field, TypeAdapter
-from setup_system_sdk.schemas.common import Inputs
+from setup_system_sdk.contracts.common import Inputs
 
 from setup_plugin_snap.catalog import STORE, CatalogIdentity, Confinement, SnapName
 
@@ -31,15 +31,22 @@ class Plug(SocketAttributes):
     provider: str | None = Field(default=None, alias="default-provider")
 
 
+class SnapKind(StrEnum):
+    APP = "app"
+    BASE = "base"
+    OS = "os"
+    SNAPD = "snapd"
+
+
 class StoreSpec(BaseModel):
-    kind: Literal["app", "base", "os", "snapd"] = Field(default="app", alias="type")
+    kind: SnapKind = Field(default=SnapKind.APP, alias="type")
     base: str | None = None
     plugs: dict[str, Plug | None] = Field(default_factory=dict)
     slots: dict[str, Plug | None] = Field(default_factory=dict)
 
     def requirements(self) -> dict[str, set[str]]:
         required: dict[str, set[str]] = {}
-        if self.kind == "app":
+        if self.kind is SnapKind.APP:
             if self.base != "none":
                 required[TypeAdapter(SnapName).validate_python(self.base or "core")] = set()
             for name, plug in self.plugs.items():

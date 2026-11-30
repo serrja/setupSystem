@@ -2,11 +2,11 @@
   "id": "gh",
   "name": "GitHub CLI",
   "author": "serrja",
-  "category": "applications",
-  "kind": "application",
-  "sdk": ">=3,<4",
-  "entry_point": "setup_plugin_gh.plugin:Plugin",
-  "version": "2.0.0",
+  "shortcut_title": null,
+  "revision": 2,
+  "sdk": "<5,>=4",
+  "entry_point": "setup_plugin_gh.definition:definition",
+  "version": "3.0.0",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
     "account-status",
@@ -20,10 +20,14 @@
   "dependencies": [],
   "actions": [
     {
+      "contract_version": "2",
+      "step_key": "check",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "check",
       "label": "Check Git",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -32,10 +36,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "status",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "status",
       "label": "Account status",
+      "shortcut": null,
       "page": "accounts",
       "target": null,
       "permissions": [
@@ -46,10 +54,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "login",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "login",
       "label": "Sign in",
+      "shortcut": null,
       "page": "accounts",
       "target": "login",
       "permissions": [
@@ -61,10 +73,14 @@
       "description": "Open the official client in a separate terminal and verify the selected sign-in."
     },
     {
+      "contract_version": "2",
+      "step_key": "logout",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "logout",
       "label": "Sign out",
+      "shortcut": null,
       "page": "accounts",
       "target": "logout",
       "permissions": [
@@ -75,15 +91,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "install",
       "label": "Install",
+      "shortcut": null,
       "page": "actions",
       "target": "install",
       "permissions": [
@@ -94,15 +114,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "update",
       "label": "Update",
+      "shortcut": null,
       "page": "actions",
       "target": "update",
       "permissions": [
@@ -113,15 +137,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": "program",
       "id": "uninstall",
       "label": "Uninstall",
+      "shortcut": null,
       "page": "actions",
       "target": "uninstall",
       "permissions": [
@@ -156,24 +184,6 @@
     "type": "object"
   },
   "input_schemas": {
-    "install": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
-    "update": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
-    "uninstall": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
     "check": {
       "additionalProperties": false,
       "properties": {},
@@ -291,6 +301,24 @@
         "account"
       ],
       "title": "Account",
+      "type": "object"
+    },
+    "install": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "update": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "uninstall": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
       "type": "object"
     }
   },

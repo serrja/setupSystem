@@ -8,25 +8,26 @@ import subprocess
 from pathlib import Path
 
 from pydantic import Field
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.enums.resources import ResourceOwnership
-from setup_system_sdk.environment import session_environment
-from setup_system_sdk.files import retirement_checkpoint as checkpoint
-from setup_system_sdk.files.file_publication import move_new
-from setup_system_sdk.files.recorded_tree import CLAIM_DIRECTORY, Entry, remove_recorded
-from setup_system_sdk.files.system_paths import protected
-from setup_system_sdk.files.user_storage import (
+from setup_system_sdk.adapters.posix.environment import session_environment
+from setup_system_sdk.adapters.posix.system_paths import protected
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.enums.resources import ResourceOwnership
+from setup_system_sdk.contracts.operations import Plan, Result
+from setup_system_sdk.contracts.resources import Resource
+from setup_system_sdk.operations.files import retirement_checkpoint as checkpoint
+from setup_system_sdk.operations.files.file_publication import move_new
+from setup_system_sdk.operations.files.recorded_tree import CLAIM_DIRECTORY, Entry, remove_recorded
+from setup_system_sdk.operations.files.user_storage import (
     FileSnapshot,
     checked_directory,
     inside_home,
     private_directory,
     safe_file,
 )
-from setup_system_sdk.plugin import owned_resources
-from setup_system_sdk.processes import run_command
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.operation import Plan, Resource, Result
 
+from setup_plugin_git.enums import GitResource
 from setup_plugin_git.keys import public_material
 
 ASKPASS = Path("/usr/lib/openssh/gnome-ssh-askpass")
@@ -34,7 +35,7 @@ KEYGEN = "/usr/bin/ssh-keygen"
 MARKER = ".setup-system-key-removal.json"
 KEY = "id_ed25519"
 PUBLIC = KEY + ".pub"
-KINDS = {KEY: "ssh-private-key", PUBLIC: "ssh-public-key"}
+KINDS = {KEY: GitResource.PRIVATE_KEY, PUBLIC: GitResource.PUBLIC_KEY}
 
 
 class Generate(Inputs):
@@ -53,8 +54,8 @@ def directory() -> Path:
     return checked_directory(inside_home(Path.home() / ".ssh/setup-system"))
 
 
-def native_dialog() -> bool:
-    env = session_environment()
+def native_dialog(io: WorkerThreadIO) -> bool:
+    env = session_environment(io.processes.session_fields)
     if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")) or not os.access(ASKPASS, os.X_OK):
         return False
     protected(ASKPASS, directory=False)
@@ -75,7 +76,7 @@ def template(path: Path) -> list[Resource]:
     ]
 
 
-def observed(path: Path, rows: list[Resource]) -> list[Resource]:
+def observed(io: WorkerThreadIO, path: Path, rows: list[Resource]) -> list[Resource]:
     checked_directory(path)
     if stat.S_IMODE(path.stat().st_mode) != 0o700 or set(path.iterdir()) != {
         path / KEY,
@@ -85,7 +86,7 @@ def observed(path: Path, rows: list[Resource]) -> list[Resource]:
     return [
         row.model_copy(
             update={
-                "after": key_entry(path / Path(row.identity).name, row.permissions)[0],
+                "after": key_entry(io, path / Path(row.identity).name, row.permissions)[0],
                 "verified": True,
             }
         )
@@ -93,7 +94,7 @@ def observed(path: Path, rows: list[Resource]) -> list[Resource]:
     ]
 
 
-def key_entry(target: Path, permissions: int | None) -> tuple[str, Entry]:
+def key_entry(io: WorkerThreadIO, target: Path, permissions: int | None) -> tuple[str, Entry]:
     safe_file(target, os.getuid())
     info = target.lstat()
     if stat.S_IMODE(info.st_mode) != permissions or info.st_size > 16384:
@@ -106,11 +107,10 @@ def key_entry(target: Path, permissions: int | None) -> tuple[str, Entry]:
         digest = fingerprint + " " + hashlib.sha256(data).hexdigest()
     else:
         # Only the digest of the private key crosses the native process boundary.
-        result = run_command(
+        result = io.command(
             ["/usr/bin/sha256sum", "--", str(target)],
             timeout=5,
             max_output_bytes=4096,
-            discard_stderr=True,
             env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
             stdin=subprocess.DEVNULL,
         )
@@ -123,10 +123,14 @@ def key_entry(target: Path, permissions: int | None) -> tuple[str, Entry]:
     return digest, (info.st_dev, info.st_ino, info.st_mode, digest.rsplit(" ", 1)[-1])
 
 
-def held_pairs() -> dict[Path, list[Resource]]:
+def held_pairs(holdings: tuple[Resource, ...]) -> dict[Path, list[Resource]]:
     groups: dict[Path, list[Resource]] = {}
-    for row in owned_resources():
-        if row.kind not in KINDS.values() or row.ownership != "created" or not row.cleanup:
+    for row in holdings:
+        if (
+            row.kind not in KINDS.values()
+            or row.ownership != ResourceOwnership.CREATED
+            or not row.cleanup
+        ):
             continue
         target = Path(row.identity)
         if (
@@ -155,20 +159,22 @@ def interrupted(path: Path) -> str:
     )
 
 
-def generate_plan(request: Generate) -> Plan:
+def generate_plan(io: WorkerThreadIO, holdings: tuple[Resource, ...], request: Generate) -> Plan:
     path = directory() / request.name
     if os.path.lexists(staging(path)):
         return Plan(outcome=Outcome.NEEDS_USER_ACTION, summary=interrupted(path))
     if checkpoint.pending(path) or os.path.lexists(path / MARKER):
         return Plan(outcome=Outcome.BLOCKED, summary="Finish the interrupted key removal first")
     if os.path.lexists(path):
-        held = held_pairs().get(path)
-        if held and observed(path, held) == [r.model_copy(update={"verified": True}) for r in held]:
+        held = held_pairs(holdings).get(path)
+        if held and observed(io, path, held) == [
+            r.model_copy(update={"verified": True}) for r in held
+        ]:
             return Plan(outcome=Outcome.NO_CHANGES, summary="The managed key pair is present")
         return Plan(
             outcome=Outcome.BLOCKED, summary="The key name is already in use. Choose a new name."
         )
-    if not native_dialog():
+    if not native_dialog(io):
         return Plan(
             outcome=Outcome.NEEDS_USER_ACTION,
             summary=(
@@ -187,9 +193,11 @@ def generate_plan(request: Generate) -> Plan:
     )
 
 
-def generate(request: Generate, plan: Plan) -> Result:
+def generate(
+    io: WorkerThreadIO, holdings: tuple[Resource, ...], request: Generate, plan: Plan
+) -> Result:
     path = directory() / request.name
-    if generate_plan(request) != plan or plan.outcome != Outcome.READY:
+    if generate_plan(io, holdings, request) != plan or plan.outcome != Outcome.READY:
         return Result(outcome=Outcome.BLOCKED, message="SSH key destination or prompt changed")
     stage = staging(path)
     with private_directory(path.parent) as parent:
@@ -200,25 +208,25 @@ def generate(request: Generate, plan: Plan) -> Result:
         os.fsync(parent)
     with private_directory(stage, create=False) as opened:
         created_dir = os.fstat(opened)
-        env = session_environment()
+        env = session_environment(io.processes.session_fields)
         env.update(SSH_ASKPASS=str(ASKPASS), SSH_ASKPASS_REQUIRE="force")
-        created = run_command(
+        created = io.command(
             [KEYGEN, "-q", "-t", "ed25519", "-f", KEY, "-C", request.name],
             cwd=str(stage),
             env=env,
             stdin=subprocess.DEVNULL,
-            discard_output=True,
+            private_stdout=True,
             check=False,
             timeout=120,
         )
         if created.returncode or not (stage / PUBLIC).is_file():
             return Result(outcome=Outcome.NEEDS_USER_ACTION, message=interrupted(path))
-        empty = run_command(
+        empty = io.command(
             [KEYGEN, "-y", "-P", "", "-f", KEY],
             cwd=str(stage),
             env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
             stdin=subprocess.DEVNULL,
-            discard_output=True,
+            private_stdout=True,
             timeout=5,
             check=False,
         )
@@ -239,14 +247,14 @@ def generate(request: Generate, plan: Plan) -> Result:
             if not public_material(public.read(16385))[0].startswith("ssh-ed25519 "):
                 raise ValueError("Unexpected generated public key")
             os.fchmod(public.fileno(), 0o644)
-        rows = observed(stage, plan.resources)
+        rows = observed(io, stage, plan.resources)
         with checkpoint.allow_creation(path):
             if not os.path.samestat(created_dir, stage.lstat()):
                 return Result(outcome=Outcome.UNKNOWN_OUTCOME, message=interrupted(path))
             move_new(stage, path)
         if (
             not os.path.samestat(created_dir, path.lstat())
-            or observed(path, plan.resources) != rows
+            or observed(io, path, plan.resources) != rows
         ):
             return Result(outcome=Outcome.PARTIAL, message="Review the changed SSH identity")
         return Result(
@@ -256,7 +264,7 @@ def generate(request: Generate, plan: Plan) -> Result:
         )
 
 
-def verify_generation(request: Generate, plan: Plan) -> Result:
+def verify_generation(io: WorkerThreadIO, request: Generate, plan: Plan) -> Result:
     path = directory() / request.name
     if os.path.lexists(staging(path)):
         return Result(outcome=Outcome.NEEDS_USER_ACTION, message=interrupted(path))
@@ -273,7 +281,7 @@ def verify_generation(request: Generate, plan: Plan) -> Result:
             ],
         )
     try:
-        rows = observed(path, plan.resources)
+        rows = observed(io, path, plan.resources)
     except (OSError, ValueError):
         return Result(
             outcome=Outcome.PARTIAL, message="Inspect the incomplete or changed SSH key directory."
@@ -296,7 +304,7 @@ class PairRetirement(Inputs):
     files: dict[str, Entry]
 
 
-def retirement(path: Path, held: list[Resource]) -> PairRetirement | None:
+def retirement(io: WorkerThreadIO, path: Path, held: list[Resource]) -> PairRetirement | None:
     """Bind durable file claims to the exact digests and modes in the resource ledger."""
     if checkpoint.pending(path):
         saved = checkpoint.load(path, MARKER)
@@ -319,7 +327,7 @@ def retirement(path: Path, held: list[Resource]) -> PairRetirement | None:
                 record = PairRetirement.model_validate_json(receipt.data)
                 for row in held:
                     name = Path(row.identity).name
-                    if os.path.lexists(path / name) and key_entry(path / name, row.permissions)[
+                    if os.path.lexists(path / name) and key_entry(io, path / name, row.permissions)[
                         1
                     ] != record.files.get(name):
                         raise ValueError("SSH key changed during retirement")
@@ -329,7 +337,7 @@ def retirement(path: Path, held: list[Resource]) -> PairRetirement | None:
                 files = {}
                 for row in held:
                     name = Path(row.identity).name
-                    digest, entry = key_entry(path / name, row.permissions)
+                    digest, entry = key_entry(io, path / name, row.permissions)
                     if digest != row.after:
                         raise ValueError("A local key changed")
                     files[name] = entry
@@ -348,11 +356,11 @@ def retirement(path: Path, held: list[Resource]) -> PairRetirement | None:
     return record
 
 
-def removal_plan() -> Plan:
+def removal_plan(io: WorkerThreadIO, holdings: tuple[Resource, ...]) -> Plan:
     rows: list[Resource] = []
-    for path, held in sorted(held_pairs().items()):
+    for path, held in sorted(held_pairs(holdings).items()):
         try:
-            record = retirement(path, held)
+            record = retirement(io, path, held)
         except (OSError, ValueError):
             return Plan(
                 outcome=Outcome.BLOCKED,
@@ -388,15 +396,15 @@ def removed(plan: Plan) -> bool:
     return all(not os.path.lexists(path) and not checkpoint.pending(path) for path in directories)
 
 
-def remove(plan: Plan) -> Result:
-    if plan != removal_plan() or plan.outcome != Outcome.READY:
+def remove(io: WorkerThreadIO, holdings: tuple[Resource, ...], plan: Plan) -> Result:
+    if plan != removal_plan(io, holdings) or plan.outcome != Outcome.READY:
         return Result(outcome=Outcome.BLOCKED, message="Local SSH keys changed. Preview again.")
     done: list[Resource] = []
-    for path, held in sorted(held_pairs().items()):
+    for path, held in sorted(held_pairs(holdings).items()):
         selected = [row for row in plan.resources if Path(row.identity).parent == path]
         if not selected:
             continue
-        record = retirement(path, held)
+        record = retirement(io, path, held)
         if not record:
             return Result(
                 outcome=Outcome.PARTIAL,
@@ -408,7 +416,7 @@ def remove(plan: Plan) -> Result:
             marker = path / MARKER
             if not os.path.lexists(marker):
                 checkpoint.publish(path, MARKER, payload, path.parent)
-            if retirement(path, held) != record:
+            if retirement(io, path, held) != record:
                 return Result(
                     outcome=Outcome.PARTIAL,
                     message="SSH key removal receipt changed",

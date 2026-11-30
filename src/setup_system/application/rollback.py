@@ -3,16 +3,16 @@
 from uuid import UUID, uuid4
 
 import anyio
-from setup_system_sdk.enums.operation import WorkerMethod
-from setup_system_sdk.enums.permissions import Permission
-from setup_system_sdk.operations import Plan
-from setup_system_sdk.schemas.wire import Request
+from setup_system_sdk.contracts.enums.operation import WorkerMethod
+from setup_system_sdk.contracts.enums.permissions import Permission
+from setup_system_sdk.contracts.file_changes import FileChangeset, FileRollback
+from setup_system_sdk.contracts.operations import Plan
+from setup_system_sdk.contracts.transport import RestorePlanRequest
 
 from setup_system.application.ledger import LedgerService
+from setup_system.application.ports.plugins import PluginRegistry, WorkerClient
 from setup_system.domain.confirmation import ConfirmedSnapshot as Snapshot
 from setup_system.domain.operations import SUCCESS, OperationPhase, StepEvidence
-from setup_system.infrastructure.plugins.registry import PluginRegistry
-from setup_system.infrastructure.plugins.workers import WorkerClient
 
 
 class RollbackPlanner:
@@ -50,7 +50,7 @@ class RollbackPlanner:
                 receipt.validate_for(original, step)
                 reply = await self.workers.call(
                     release,
-                    Request(
+                    RestorePlanRequest(
                         plugin_id=source.executor.plugin_id,
                         operation_id=original,
                         method=WorkerMethod.RESTORE_PLAN,
@@ -64,11 +64,13 @@ class RollbackPlanner:
                     restore is None
                     or restore.executor != source.executor
                     or restore.capability
-                    or restore.handler != "restore-files"
+                    or restore.handler != FileRollback.handler_id
                     or restore.step_key != step.step_key
                     or restore.permissions != {Permission.USER_FILES}
-                    or {(r.kind, r.identity, r.after, r.before) for r in restore.resources}
-                    != {(r.kind, r.identity, r.before, r.after) for r in step.resources}
+                    or restore.contract_version != FileRollback.contract_version
+                    or FileRollback.model_validate(restore.payload)
+                    != FileRollback.from_receipt(step, receipt)
+                    or restore.resources != FileChangeset.approved(step.resources).reversed()
                 ):
                     raise ValueError("Rollback differs from the approved publication")
                 steps.append(restore)
@@ -78,7 +80,7 @@ class RollbackPlanner:
             operation_id=operation_id or uuid4(),
             rollback_of=original,
             executor=source.executor,
-            action_id="restore-files",
+            action_id=FileRollback.handler_id,
             settings_revision=source.settings_revision,
             settings={},
             inputs={},

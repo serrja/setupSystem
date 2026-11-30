@@ -5,18 +5,19 @@ from uuid import UUID
 
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
-from setup_system_sdk.enums.operation import ProviderMethod, WorkerMethod
-from setup_system_sdk.manifests import Action
-from setup_system_sdk.operations import StepPlan
-from setup_system_sdk.providers import CapabilityRequest
-from setup_system_sdk.resources import Resource
-from setup_system_sdk.schemas.common import Values
-from setup_system_sdk.schemas.wire import Request
+from setup_system_sdk.contracts.common import Values
+from setup_system_sdk.contracts.enums.errors import ErrorCode
+from setup_system_sdk.contracts.enums.operation import ProviderMethod
+from setup_system_sdk.contracts.failures import FailureReport, OperationError
+from setup_system_sdk.contracts.manifests import Action
+from setup_system_sdk.contracts.operations import StepPlan
+from setup_system_sdk.contracts.providers import CapabilityRequest
+from setup_system_sdk.contracts.resources import Resource
+from setup_system_sdk.contracts.transport import InspectCapabilityRequest, PlanCapabilityRequest
 
+from setup_system.application.ports.plugins import PluginRegistry, WorkerClient
 from setup_system.domain.confirmation import ConfirmedSnapshot, ProviderBinding
-from setup_system.infrastructure.plugins.environments import Activation
-from setup_system.infrastructure.plugins.registry import PluginRegistry
-from setup_system.infrastructure.plugins.workers import WorkerClient
+from setup_system.domain.releases import Activation, PluginUnavailableError
 
 
 class ProviderBroker:
@@ -62,39 +63,55 @@ class ProviderBroker:
         holdings: tuple[Resource, ...],
         *,
         inspect_only: bool = False,
+        unavailable: dict[str, PluginUnavailableError] | None = None,
     ) -> Callable[[ProviderMethod, CapabilityRequest], Awaitable[Values | StepPlan]]:
         async def dispatch(method: ProviderMethod, request: CapabilityRequest) -> Values | StepPlan:
             release = providers.get(request.capability)
             if inspect_only and method is not ProviderMethod.INSPECT:
                 raise ValueError("Only provider readback is available during verification")
             if not release:
-                raise ValueError("The action did not declare this capability")
-            reply = await self.workers.call(
-                release,
-                Request(
-                    plugin_id=release.manifest.id,
-                    operation_id=operation_id,
-                    capability_request=request,
-                    holdings=holdings,
-                    method=WorkerMethod.PROVIDER_PLAN
-                    if method is ProviderMethod.PLAN
-                    else WorkerMethod.PROVIDER_INSPECT,
-                ),
-            )
-            if method is ProviderMethod.INSPECT and reply.facts is not None:
+                if unavailable and (failure := unavailable.get(request.capability)):
+                    raise OperationError(
+                        FailureReport(
+                            code=ErrorCode.CAPABILITY_MISSING,
+                            message=str(failure),
+                            stage="select_provider",
+                            operation_id=operation_id,
+                            hint="Select one active provider compatible with the required version.",
+                        )
+                    ) from failure
+                raise ValueError(f"The action did not declare capability {request.capability}")
+            if method is ProviderMethod.INSPECT:
+                reply = await self.workers.call(
+                    release,
+                    InspectCapabilityRequest(
+                        plugin_id=release.manifest.id,
+                        operation_id=operation_id,
+                        capability_request=request,
+                        holdings=holdings,
+                    ),
+                )
                 return reply.facts
-            step = reply.step
-            version = next(
-                c.version for c in release.manifest.provides if c.id == request.capability
-            )
+            step = (
+                await self.workers.call(
+                    release,
+                    PlanCapabilityRequest(
+                        plugin_id=release.manifest.id,
+                        operation_id=operation_id,
+                        capability_request=request,
+                        holdings=holdings,
+                    ),
+                )
+            ).step
+            capability = next(c for c in release.manifest.provides if c.id == request.capability)
             if (
                 method is not ProviderMethod.PLAN
                 or not step
                 or step.executor != release.executor
                 or step.step_key != request.step_key
                 or step.capability != request.capability
-                or step.contract_version != version
-                or step.permissions - set(release.manifest.permissions)
+                or step.contract_version != capability.version
+                or step.permissions - set(capability.permissions)
             ):
                 raise ValueError("Provider returned an unapproved step identity or permissions")
             approved.append(step)

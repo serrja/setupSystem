@@ -3,8 +3,7 @@
 from typing import Literal
 
 from pydantic import Field
-from setup_system_sdk.schemas.common import EnvironmentValue, Inputs
-from setup_system_sdk.settings import PluginSettings
+from setup_system_sdk.contracts.common import EnvironmentValue, Inputs
 
 
 class Terminal(EnvironmentValue):
@@ -28,6 +27,3 @@ class Startup(Inputs):
     environment: tuple[Terminal, ...] = Field(
         default=(), max_length=1, description="Terminal settings for this check."
     )
-
-
-Settings = PluginSettings

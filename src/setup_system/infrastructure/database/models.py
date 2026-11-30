@@ -2,7 +2,7 @@
 
 from enum import StrEnum
 
-from setup_system_sdk.enums.operation import Outcome
+from setup_system_sdk.contracts.enums.operation import Outcome
 from sqlalchemy import CheckConstraint, ForeignKey, Index, Text, UniqueConstraint, func, text
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -50,6 +50,7 @@ class Confirmation(Base):
         Text, ForeignKey("operations.id"), primary_key=True, nullable=True
     )
     snapshot: Mapped[str] = mapped_column(Text)
+    approval_sha256: Mapped[str | None] = mapped_column(Text)
     recovery: Mapped[str | None] = mapped_column(Text)
     historical_resources: Mapped[str | None] = mapped_column(Text)
     reconciliation: Mapped[str | None] = mapped_column(Text)
@@ -129,3 +130,12 @@ class OperationStep(Base):
         CheckConstraint("position >= 0"),
         CheckConstraint("phase IN ('prepared','running','applied','verified','unresolved')"),
     )
+
+
+class UnpublishedAttempt(Base):
+    __tablename__ = "unpublished_attempts"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    operation: Mapped[str] = mapped_column(Text, ForeignKey("operations.id"))
+    step_key: Mapped[str] = mapped_column(Text)
+    receipt: Mapped[str | None] = mapped_column(Text)
+    readback: Mapped[str] = mapped_column(Text)

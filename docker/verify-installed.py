@@ -7,6 +7,7 @@ import sys
 import zipfile
 from importlib.metadata import Distribution, distribution, version
 from importlib.resources import files
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated
 
@@ -52,6 +53,12 @@ def verify_origin(installed: Distribution, wheel: Path | None) -> None:
 
 def main(wheel: Annotated[Path | None, typer.Option("--wheel")] = None) -> None:
     verify_origin(distribution("setup-system"), wheel)
+    if find_spec("setup_system_desktop_theme") is not None:
+        raise ValueError("The host check requires a clean installation without desktop support")
+    import setup_system_sdk.runtime.worker
+
+    verify_origin(distribution("setup-system-sdk"), None)
+    assert "site-packages" in Path(setup_system_sdk.runtime.worker.__file__).parts
     root = Path(setup_system.__file__).parent
     assert "site-packages" in root.parts
     assert files("setup_system").joinpath("_migrations", "env.py").is_file()

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
 import re
 import sqlite3
 import stat
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager, closing, contextmanager
+from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
 from functools import lru_cache
 from importlib import resources
 from pathlib import Path
@@ -17,7 +18,10 @@ from uuid import uuid4
 import anyio
 from alembic import command
 from alembic.config import Config
-from setup_system_sdk.files.user_storage import private_directory, safe_file
+from platformdirs import user_state_path
+from setup_system_sdk.contracts.enums.errors import ErrorCode
+from setup_system_sdk.contracts.failures import FailureReport, OperationError
+from setup_system_sdk.operations.files.user_storage import private_directory, safe_file
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -26,7 +30,8 @@ from setup_system.infrastructure.database.engine import prepare_file
 
 BASELINE = "1200cafe0001"
 STEPS = "1200cafe0002"
-HEAD = "1200cafe0003"
+PREVIOUS = "1200cafe0003"
+HEAD = "1400cafe0001"
 V10 = "1000a10c0001"
 
 
@@ -63,7 +68,7 @@ def schema(connection: Connection) -> dict[str, tuple[str, ...]]:
     }
 
 
-@lru_cache(maxsize=3)
+@lru_cache(maxsize=5)
 def reference(revision: str) -> dict[str, tuple[str, ...]]:
     engine = create_engine("sqlite://")
     try:
@@ -100,6 +105,33 @@ def backup(path: Path) -> Path:
     return destination
 
 
+def source_fingerprint(path: Path) -> str:
+    """Bind relocation to the retained SQLite main file and every durable sidecar."""
+    digest = hashlib.sha256()
+    for suffix in ("", "-wal", "-journal"):
+        member = path.with_name(path.name + suffix)
+        safe_file(member, os.getuid())
+        try:
+            fd = os.open(member, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            if not suffix:
+                raise
+            continue
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError("Retained ledger must be a regular file")
+            digest.update(suffix.encode() + b"\0" + hashlib.file_digest(stream, "sha256").digest())
+            after = member.lstat()
+            if (before.st_dev, before.st_ino, before.st_ctime_ns) != (
+                after.st_dev,
+                after.st_ino,
+                after.st_ctime_ns,
+            ):
+                raise ValueError("Retained ledger changed during verification")
+    return digest.hexdigest()
+
+
 @contextmanager
 def schema_lock(path: Path, *, exclusive: bool) -> Iterator[None]:
     lock = path.with_name(path.name + ".schema.lock")
@@ -132,7 +164,7 @@ def current(connection: Connection) -> str | None:
     ).first():
         return None
     rows = connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalars().all()
-    if len(rows) != 1 or rows[0] not in {BASELINE, STEPS, HEAD}:
+    if len(rows) != 1 or rows[0] not in {BASELINE, STEPS, PREVIOUS, HEAD}:
         raise ValueError("Unrecognized database revision")
     return str(rows[0])
 
@@ -158,6 +190,10 @@ def _upgrade(connection: Connection, path: Path, *, initialize: bool) -> Path | 
     if revision == HEAD:
         validate_head(connection)
         return None
+    if initialize and not objects:
+        command.upgrade(config(connection), HEAD)
+        validate_head(connection)
+        return None
     if initialize and objects:
         raise ValueError("Run setup-system migrate before opening this database")
     legacy = False
@@ -167,8 +203,8 @@ def _upgrade(connection: Connection, path: Path, *, initialize: bool) -> Path | 
             expected = {k: v for k, v in objects.items() if k != "alembic_version"}
             if expected != reference(BASELINE):
                 raise ValueError("The ledger differs from its recorded baseline")
-        elif revision == STEPS:
-            validate_head(connection, STEPS)
+        elif revision in {STEPS, PREVIOUS}:
+            validate_head(connection, revision)
         elif "setup_system_v10_revision" in objects:
             v10 = objects == reference(V10) and connection.exec_driver_sql(
                 "SELECT version_num FROM setup_system_v10_revision"
@@ -187,15 +223,22 @@ def _upgrade(connection: Connection, path: Path, *, initialize: bool) -> Path | 
         connection.exec_driver_sql("ALTER TABLE operations RENAME TO v10_operations")
     if legacy:
         command.stamp(cfg, BASELINE)
-    command.upgrade(cfg, HEAD)
+    command.upgrade(cfg, PREVIOUS)
     if v10:
-        from setup_system.infrastructure.database.v10 import transfer
+        from setup_system.upgrade.v10 import transfer
 
         transfer(connection)
     elif revision == STEPS and "v10_operations" in objects:
-        from setup_system.infrastructure.database.v10 import review_converted
+        from setup_system.upgrade.v10 import review_converted
 
         review_converted(connection)
+    from setup_system.upgrade.preflight import require_settled_workers
+
+    require_settled_workers(connection)
+    command.upgrade(cfg, HEAD)
+    validate_head(connection)
+    if connection.exec_driver_sql("PRAGMA integrity_check").scalars().all() != ["ok"]:
+        raise ValueError("The upgraded database failed its integrity check")
     if connection.exec_driver_sql("PRAGMA foreign_key_check").first():
         raise ValueError("Database migration violated referential integrity")
     return saved
@@ -219,13 +262,55 @@ async def migrate(engine: AsyncEngine) -> Path | None:
 @asynccontextmanager
 async def runtime_schema(engine: AsyncEngine) -> AsyncIterator[None]:
     path = Path(engine.url.database or "")
+    base = user_state_path("setup-system")
+    legacy = (
+        path == base / "v10" / "state.sqlite3"
+        and "SETUP_SYSTEM_DATABASE_URL" not in os.environ
+        and os.path.lexists(base / "resources.sqlite3")
+    )
+    if legacy and (not path.exists() or path.stat().st_size == 0):
+        raise OperationError(
+            FailureReport(
+                code=ErrorCode.DATABASE_NEEDS_MIGRATION,
+                stage="database",
+                message=f"Retained ledger requires upgrade: {base / 'resources.sqlite3'}",
+                hint="Run setup-system migrate before opening the default database.",
+            )
+        )
     if not path.exists() or path.stat().st_size == 0:
         with schema_lock(path, exclusive=True):
             await _locked_upgrade(engine, initialize=True)
-    with schema_lock(path, exclusive=False):
+    with ExitStack() as leases:
+        original = base / "resources.sqlite3"
+        if legacy:
+            leases.enter_context(schema_lock(original, exclusive=True))
+        leases.enter_context(schema_lock(path, exclusive=False))
         await anyio.to_thread.run_sync(prepare_file, engine)
         async with engine.connect() as connection:
-            if await connection.run_sync(current) != HEAD:
-                raise ValueError("Run setup-system migrate before opening this database")
+            revision = await connection.run_sync(current)
+            if revision != HEAD:
+                raise OperationError(
+                    FailureReport(
+                        code=ErrorCode.DATABASE_NEEDS_MIGRATION,
+                        stage="database",
+                        message=f"Expected database revision {HEAD}, found {revision}.",
+                        hint="Run setup-system migrate before opening this database.",
+                    )
+                )
             await connection.run_sync(validate_head)
+            expected = None
+            if legacy:
+                expected = (
+                    await connection.exec_driver_sql(
+                        "SELECT source_sha256 FROM imported_ledgers WHERE source_path=?",
+                        (str(original),),
+                    )
+                ).scalar_one_or_none()
+        if legacy and (
+            not expected or expected != await anyio.to_thread.run_sync(source_fingerprint, original)
+        ):
+            raise ValueError(
+                "Two independent or diverged ledgers exist. Select the intended database "
+                "with SETUP_SYSTEM_DATABASE_URL and keep both originals."
+            )
         yield

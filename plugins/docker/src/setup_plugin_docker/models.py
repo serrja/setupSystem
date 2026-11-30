@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-from typing import Literal
-
 from pydantic import Field
-from setup_system_sdk.plugin import PluginSettings
-from setup_system_sdk.schemas.common import Inputs
+from setup_system_sdk.configuration.settings import PluginSettings
+from setup_system_sdk.contracts.common import Inputs
+
+from setup_plugin_docker.enums import EngineMode
 
 
 class Settings(PluginSettings):
-    mode: Literal["rootless", "rootful"] = Field(
-        default="rootless",
+    mode: EngineMode = Field(
+        default=EngineMode.ROOTLESS,
         title="Daemon mode",
         description="Rootful socket access grants root-equivalent control. Review the mode action "
         "to select an Engine. Saving this preference does not start a daemon or grant access.",

@@ -4,17 +4,17 @@ build-backend = "hatchling.build"
 
 [project]
 name = "setup-system-plugin-administration"
-version = "2.0.0"
+version = "3.0.0"
 requires-python = ">=3.12"
 description = "Grant sudo access to an existing local login"
 license = "MIT"
-dependencies = [
-    "setup-system-sdk>=3,<4",
+dependencies = ["setup-system-debian-platform>=1,<2",
+    "setup-system-sdk>=4,<5",
     "typer>=0.15.2,<1",
 ]
 
 [project.entry-points."setup_system.plugins"]
-administration = "setup_plugin_administration.plugin:Plugin"
+administration = "setup_plugin_administration.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_plugin_administration"]
@@ -22,32 +22,7 @@ packages = ["src/setup_plugin_administration"]
 [tool.setup-system.manifest]
 name = "Administration"
 author = "serrja"
-category = "system"
-kind = "system"
-sdk = ">=3,<4"
 source = "https://github.com/serrja/setupSystem"
-permissions = ["root", "su"]
 capabilities = ["sudo-membership"]
 dependencies = []
 pages = ["Accounts"]
-
-[[tool.setup-system.manifest.actions]]
-id = "grant-sudo"
-label = "Grant sudo access"
-target = "grant-sudo"
-permissions = ["root", "su"]
-mode = "mutation"
-[[tool.setup-system.manifest.actions.requires]]
-id = "system.platform"
-version = ">=1,<2"
-
-[[tool.setup-system.manifest.actions]]
-id = "verify-sudo"
-label = "Verify effective access"
-target = "verify-sudo"
-permissions = ["root", "su"]
-mode = "authenticated_check"
-description = "Authenticate and verify the selected account’s effective Debian sudo policy."
-[[tool.setup-system.manifest.actions.requires]]
-id = "system.platform"
-version = ">=1,<2"

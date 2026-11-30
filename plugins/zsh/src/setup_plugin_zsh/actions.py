@@ -3,19 +3,18 @@
 from importlib.resources import files as package_files
 from pathlib import Path
 
-from setup_system_sdk.blocking import run_sync
-from setup_system_sdk.context import PluginContext
-from setup_system_sdk.enums.lifecycle import LifecycleAction
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.enums.resources import ResourceOwnership
-from setup_system_sdk.files.backend import NativeBackend
-from setup_system_sdk.files.file_publication import observe
-from setup_system_sdk.files.receipts import digest
-from setup_system_sdk.plugin import PluginSettings
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.operation import Plan, Resource, Result
+from setup_system_sdk.adapters.blocking import run_sync
+from setup_system_sdk.configuration.settings import PluginSettings
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.enums.resources import FileResourceKind, ResourceOwnership
+from setup_system_sdk.contracts.file_receipts import digest
+from setup_system_sdk.contracts.operations import Plan, Result
+from setup_system_sdk.contracts.resources import Resource
+from setup_system_sdk.operations.files.file_publication import observe
+from setup_system_sdk.runtime.context import PluginContext
+from setup_system_sdk.runtime.services import ActionServices
 
-from setup_plugin_zsh.enums import PluginAction
 from setup_plugin_zsh.models import Startup
 from setup_plugin_zsh.runtime import (
     _snapshot,
@@ -26,23 +25,40 @@ from setup_plugin_zsh.runtime import (
 )
 
 
-class PluginActions(NativeBackend):
+class PluginActions(ActionServices):
     package_folder = Path(str(package_files("setup_plugin_zsh").joinpath("resources")))
 
     executable = "/usr/bin/zsh"
 
-    def prepare(self, action_id: str, settings: PluginSettings, inputs: Inputs) -> Plan:
-        if action_id == PluginAction.VERIFY_STARTUP and isinstance(inputs, Startup):
-            status = inspect_shell()
-            if not status.zsh:
-                return Plan(outcome=Outcome.BLOCKED, summary="Install Zsh first")
-            terminal = inputs.environment[0].value if inputs.environment else "xterm-256color"
-            validate_shell(self.package_folder, status.zsh, inputs.flags, terminal)
-            return Plan(
-                outcome=Outcome.NO_CHANGES, summary="Verified the selected native Zsh startup modes"
-            )
-        if action_id != LifecycleAction.CONFIGURE:
-            return super().prepare(action_id, settings, inputs)
+    async def plan_startup(
+        self,
+        action_id: str,
+        settings: PluginSettings,
+        inputs: Inputs,
+        context: PluginContext | None,
+    ) -> Plan:
+        return await run_sync(self.check_startup, Startup.model_validate(inputs.model_dump()))
+
+    def check_startup(self, inputs: Startup) -> Plan:
+        status = inspect_shell()
+        if not status.zsh:
+            return Plan(outcome=Outcome.BLOCKED, summary="Install Zsh first")
+        terminal = inputs.environment[0].value if inputs.environment else "xterm-256color"
+        validate_shell(self.io, self.package_folder, status.zsh, inputs.flags, terminal)
+        return Plan(
+            outcome=Outcome.NO_CHANGES, summary="Verified the selected native Zsh startup modes"
+        )
+
+    async def plan_configuration(
+        self,
+        action_id: str,
+        settings: PluginSettings,
+        inputs: Inputs,
+        context: PluginContext | None,
+    ) -> Plan:
+        return await run_sync(self.configuration)
+
+    def configuration(self) -> Plan:
         status = inspect_shell()
         if status.zsh is None:
             return Plan(outcome=Outcome.BLOCKED, summary="Install Zsh first")
@@ -52,7 +68,7 @@ class PluginActions(NativeBackend):
             original = observe(path)
             rows.append(
                 Resource(
-                    kind="file",
+                    kind=FileResourceKind.FILE,
                     identity=str(path),
                     ownership=ResourceOwnership.MODIFIED if original else ResourceOwnership.CREATED,
                     before=original.sha256 if original else None,
@@ -66,7 +82,7 @@ class PluginActions(NativeBackend):
         existing = history.exists()
         rows.append(
             Resource(
-                kind="directory",
+                kind=FileResourceKind.DIRECTORY,
                 identity=str(history),
                 ownership=ResourceOwnership.PREEXISTING if existing else ResourceOwnership.CREATED,
                 before="present" if existing else None,
@@ -80,13 +96,19 @@ class PluginActions(NativeBackend):
             outcome=Outcome.READY if changes or not existing else Outcome.NO_CHANGES,
         )
 
-    def mutate(
-        self, action_id: str, settings: PluginSettings, inputs: Inputs, plan: Plan
+    async def execute_configuration(
+        self,
+        action_id: str,
+        settings: PluginSettings,
+        inputs: Inputs,
+        plan: Plan,
+        context: PluginContext,
     ) -> Result:
-        if action_id != LifecycleAction.CONFIGURE:
-            raise ValueError("Unknown user action")
-        files = [r for r in plan.resources if r.kind == "file"]
-        directory = next(r for r in plan.resources if r.kind == "directory")
+        return await run_sync(self.configure, plan)
+
+    def configure(self, plan: Plan) -> Result:
+        files = [r for r in plan.resources if r.kind == FileResourceKind.FILE]
+        directory = next(r for r in plan.resources if r.kind == FileResourceKind.DIRECTORY)
         if Path(directory.identity).exists() != (directory.before == "present"):
             return Result(
                 outcome=Outcome.BLOCKED, message="History directory changed after preview"
@@ -98,7 +120,7 @@ class PluginActions(NativeBackend):
             for r, state in zip(files, current.values(), strict=True)
         ):
             return Result(outcome=Outcome.BLOCKED, message="Shell startup files changed")
-        backup, _, _ = apply_shell(self.package_folder, reviewed=current)
+        backup, _, _ = apply_shell(self.io, self.package_folder, reviewed=current)
         return Result(
             outcome=Outcome.CHANGED,
             message="Zsh configuration published",
@@ -106,27 +128,24 @@ class PluginActions(NativeBackend):
             resources=plan.resources,
         )
 
-    async def verify(
+    async def observe_configuration(
         self,
         plan: Plan,
         settings: PluginSettings,
         inputs: Inputs,
         context: PluginContext | None = None,
     ) -> Result:
-        if not plan.resources or plan.resources[0].kind != "file":
-            return await super().verify(plan, settings, inputs)
-
         def matches() -> bool:
             return all(
                 (state := observe(Path(r.identity)))
                 and state.sha256 == r.after
                 and state.mode == r.permissions
                 for r in plan.resources
-                if r.kind == "file"
+                if r.kind == FileResourceKind.FILE
             ) and all(
                 Path(r.identity).is_dir() and not Path(r.identity).is_symlink()
                 for r in plan.resources
-                if r.kind == "directory"
+                if r.kind == FileResourceKind.DIRECTORY
             )
 
         ok = await run_sync(matches)

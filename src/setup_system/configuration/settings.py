@@ -13,7 +13,7 @@ from pydantic_settings import (
     SettingsConfigDict,
     TomlConfigSettingsSource,
 )
-from setup_system_sdk.schemas.common import ActionId, Identifier
+from setup_system_sdk.contracts.common import ActionId, Identifier
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -23,8 +23,6 @@ ENV_PREFIX = "SETUP_SYSTEM_"
 def default_database_url(state_home: Path) -> SecretStr:
     base = state_home / "setup-system"
     path = base / "v10" / "state.sqlite3"
-    if not path.exists() and (base / "resources.sqlite3").exists():
-        path = base / "resources.sqlite3"
     return SecretStr(URL.create("sqlite+aiosqlite", database=str(path)).render_as_string())
 
 
@@ -40,6 +38,17 @@ class Settings(BaseSettings):
     )
     profile: Identifier = "default"
     catalogs: tuple[Path, ...] = ()
+    native_executor_directory: Path | None = Field(
+        default=None, description="Protected executor registry supplied by the platform package."
+    )
+
+    @field_validator("native_executor_directory")
+    @classmethod
+    def absolute_registry(cls, value: Path | None) -> Path | None:
+        if value is not None and (not value.is_absolute() or ".." in value.parts):
+            raise ValueError("Select an absolute protected executor directory")
+        return value
+
     providers: dict[ActionId, Identifier] = Field(default_factory=dict)
     suggestion_debounce_seconds: float = Field(ge=0, le=1)
     suggestion_cache_directories: int = Field(ge=1, le=128)

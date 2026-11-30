@@ -3,8 +3,8 @@
 from typing import Annotated
 
 from pydantic import Field, StrictFloat, StrictInt
-from setup_system_sdk.files.contracts import ContractModel
-from setup_system_sdk.schemas.common import Inputs
+from setup_system_sdk.contracts.base import ContractModel
+from setup_system_sdk.contracts.common import Inputs
 
 AdvertisedMode = Annotated[
     str, Field(pattern=r"^[1-9][0-9]{1,4}x[1-9][0-9]{1,4}@[0-9]{1,4}(\.[0-9]{1,5})?$")

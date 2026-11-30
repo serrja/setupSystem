@@ -13,12 +13,12 @@ from collections.abc import Callable, Mapping
 from importlib.resources import files as package_files
 from pathlib import Path
 
+from setup_system_debian_platform.native import inspect_system
+from setup_system_debian_platform.system_facts import EncryptionState, SystemSnapshot
 from setup_system_desktop_theme.palette import desktop_style, palette
-from setup_system_sdk.files.account_identity import TargetUser
-from setup_system_sdk.files.templates import render_asset
-
-from setup_plugin_greeter.adapters.native import inspect_system
-from setup_plugin_greeter.adapters.system_facts import EncryptionState, SystemSnapshot
+from setup_system_sdk.adapters.posix.account_identity import TargetUser
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.operations.files.templates import render_asset
 
 from .login_boot import manager_enabled
 from .login_files import LoginFiles
@@ -45,6 +45,7 @@ def default_target(command: Callable[[list[str]], subprocess.CompletedProcess[st
 
 
 def plan_login(
+    io: WorkerThreadIO,
     root: Path,
     store: LoginFiles,
     command: Callable[[list[str]], subprocess.CompletedProcess[str]],
@@ -70,7 +71,7 @@ def plan_login(
         ):
             raise ValueError("Login XDG roots must stay within the verified HOME")
         selected[key] = str(value)
-    snapshot = inspect_system(home) if snapshot is None else snapshot
+    snapshot = inspect_system(io, home) if snapshot is None else snapshot
     home_encryption = snapshot.encryption.home
     if home_encryption.state == EncryptionState.LOCKED or (
         home_encryption.state == EncryptionState.UNKNOWN

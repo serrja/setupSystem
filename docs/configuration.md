@@ -10,4 +10,4 @@ Changing an input or selecting another action requires a new Preview. The snapsh
 
 Set `SETUP_SYSTEM_CATALOGS` to a JSON array of absolute directories to display offline release descriptors in the catalog. Each descriptor identifies its primary wheel and complete dependency closure. Activation requires the independently approved release digest.
 
-Choose a named settings profile with `SETUP_SYSTEM_PROFILE`. The default profile retains the existing document location. The host also reads existing per-plugin profile documents from their original directory.
+Choose a named settings profile with `SETUP_SYSTEM_PROFILE`. The default profile retains the existing document location. Run `setup-system migrate` to import profile documents from a historical directory. Review the retained backup path before opening the migrated profile.

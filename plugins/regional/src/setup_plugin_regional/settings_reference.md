@@ -2,6 +2,16 @@
 
 Generated from the plugin's Pydantic settings and action inputs.
 
+## 🧭 Action contracts
+
+| Action ID | Inputs | Step and version | Execution | Verification | File rollback |
+| --- | --- | --- | --- | --- | --- |
+| `update` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `install` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `timezone` | `Timezone` | `timezone/2` | Protected native executor | `PluginActions.verify` | — |
+| `locale` | `Locale` | `locale/2` | Protected native executor | `PluginActions.verify` | — |
+| `keyboard` | `Keyboard` | `keyboard/2` | Protected native executor | `PluginActions.verify` | — |
+
 ## ⚙️ Settings
 
 This operation has no editable parameters.

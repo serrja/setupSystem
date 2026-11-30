@@ -2,6 +2,13 @@
 
 Generated from the plugin's Pydantic settings and action inputs.
 
+## 🧭 Action contracts
+
+| Action ID | Inputs | Step and version | Execution | Verification | File rollback |
+| --- | --- | --- | --- | --- | --- |
+| `grant-sudo` | `Login` | `grant-sudo/2` | Protected native executor | `PluginActions.verify` | — |
+| `verify-sudo` | `Login` | `verify-sudo/2` | Protected native executor | `PluginActions.verify` | — |
+
 ## ⚙️ Settings
 
 This operation has no editable parameters.

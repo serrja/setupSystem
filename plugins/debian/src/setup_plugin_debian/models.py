@@ -1,18 +1,21 @@
 """Validated Debian capability requests and authorization limits."""
 
-from typing import Literal
+from typing import Literal, Self
+from uuid import UUID
 
-from pydantic import Field
-from setup_system_sdk.enums.lifecycle import LifecycleAction, PackageAction, ServiceAction
-from setup_system_sdk.files.manifest_types import Digest
-from setup_system_sdk.resources import Resource
-from setup_system_sdk.schemas.common import Identifier, Inputs, Values
-from setup_system_sdk.settings import PluginSettings
+from pydantic import Field, model_validator
+from setup_system_debian_platform.packages import PackageAction, ServiceAction
+from setup_system_sdk.contracts.common import Identifier, Inputs, Values
+from setup_system_sdk.contracts.constraints import Digest
+from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
+from setup_system_sdk.contracts.operations import Receipt, StepPlan
+from setup_system_sdk.contracts.resources import Resource
 
 from setup_plugin_debian.adapters.apt import PackageName
 
 
 class PackageRequest(Inputs):
+    release_digest: Digest
     consumer: Identifier
     action: (
         Literal[LifecycleAction.INSTALL, LifecycleAction.UPDATE, LifecycleAction.UNINSTALL]
@@ -31,13 +34,15 @@ class TerminalOptions(Inputs):
 
 
 class RecoveryQuery(Inputs):
-    owner: Identifier
-    receipt: str | None = None
-    release_digest: Digest
-    operation: str
-    snapshot: Values
-    approved: tuple[Resource, ...] = ()
-    native: tuple[Resource, ...] = ()
+    """Bind independent package observations to their approved SDK 4 step."""
 
+    operation_id: UUID
+    step: StepPlan
+    receipt: Receipt
 
-Settings = PluginSettings
+    @model_validator(mode="after")
+    def bound_evidence(self) -> Self:
+        self.receipt.validate_for(self.operation_id, self.step)
+        if self.step.capability != "system.packages" or self.step.executor.plugin_id != "debian":
+            raise ValueError("Expected a confirmed Debian package provider step")
+        return self

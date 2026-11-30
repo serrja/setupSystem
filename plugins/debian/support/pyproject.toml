@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "setup-system-debian-platform"
+version = "1.0.0"
+description = "Debian platform facts and the protected executor client"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = ["setup-system-sdk>=4,<5"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/setup_system_debian_platform"]

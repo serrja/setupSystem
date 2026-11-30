@@ -1,11 +1,10 @@
 """Textual shell for the plugin catalog and confirmed operations."""
 
-from pathlib import Path
 from typing import ClassVar
 from uuid import UUID
 
 from pydantic import SecretBytes
-from setup_system_sdk.enums.operation import Outcome
+from setup_system_sdk.contracts.enums.operation import Outcome
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import BindingType
@@ -14,10 +13,11 @@ from textual.widgets import Button, Footer, Header, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from setup_system.application.authorization import AuthorizationRequest
-from setup_system.application.plugins import CatalogEntry
 from setup_system.application.recovery import OperationHistoryItem, RecoveryAction
 from setup_system.bootstrap import Runtime
-from setup_system.errors import normalize_failure
+from setup_system.domain.confirmation import Approval
+from setup_system.domain.releases import CatalogEntry
+from setup_system.errors import normalize_failure, with_journal_error
 from setup_system.ui.error_boundary import SafeApp
 from setup_system.ui.error_presenter import ErrorPanel
 from setup_system.ui.plugin_dialogs import Confirm, Prompt, SecretPrompt
@@ -54,7 +54,6 @@ class SetupApp(SafeApp[None]):
               border: solid $accent; background: $panel; }
     .review-text { height: auto; max-height: 25; }
     Confirm, Prompt, SecretPrompt { align: center middle; }
-    #feedback { height: auto; max-height: 5; }
     """
 
     def __init__(self, runtime: Runtime) -> None:
@@ -74,7 +73,7 @@ class SetupApp(SafeApp[None]):
                 yield Button("Recover operation", id="recover")
             with Vertical(id="workspace"):
                 yield Static("Select a plugin or activate a reviewed release.")
-        yield ErrorPanel("", id="feedback", markup=False)
+        yield ErrorPanel(id="feedback")
         yield Footer()
 
     async def on_mount(self) -> None:
@@ -84,25 +83,29 @@ class SetupApp(SafeApp[None]):
     async def refresh_recovery(self) -> None:
         rollback = await self.services.recovery.available(RecoveryAction.ROLLBACK)
         resume = await self.services.recovery.available(RecoveryAction.RESUME)
-        reconcile = await self.services.recovery.available(RecoveryAction.RECONCILE)
         self.query_one("#restore-files", Button).display = bool(rollback)
-        self.query_one("#recover", Button).display = bool(resume or reconcile)
+        self.query_one("#recover", Button).display = bool(resume)
 
     async def _show_failure(self, failure: Exception, *, stage: str) -> None:
         detail = normalize_failure(failure, stage=stage)
         self.query_one("#feedback", ErrorPanel).set_error(detail)
         try:
             await self.services.journal.emit_failure(detail, failure, stage=stage)
-        except Exception:
-            pass
+        except Exception as storage_error:
+            self.query_one("#feedback", ErrorPanel).set_error(
+                with_journal_error(detail, storage_error)
+            )
 
     async def reload_catalog(self, plugin: str | None = None) -> CatalogEntry | None:
         rows = await self.services.plugins.catalog()
         self.entries = {row.manifest.id: row for row in rows if row.manifest}
         self.filter_catalog()
-        self.query_one("#feedback", Static).update(
-            "\n".join(row.reason for row in rows if row.reason)
-        )
+        feedback = self.query_one("#feedback", ErrorPanel)
+        failures = [row.failure for row in rows if row.failure]
+        if failures:
+            feedback.set_errors(failures)
+        else:
+            feedback.update("\n".join(row.reason for row in rows if row.reason))
         return self.entries.get(plugin) if plugin is not None else None
 
     @on(Input.Changed, "#search")
@@ -112,11 +115,10 @@ class SetupApp(SafeApp[None]):
         listing.clear_options()
         for key, entry in sorted(self.entries.items()):
             manifest = entry.manifest
-            if manifest and needle in (manifest.name + key + manifest.category).casefold():
+            if manifest and needle in (manifest.name + key).casefold():
                 listing.add_option(
                     Option(
-                        f"{manifest.name} · {manifest.category}"
-                        + (" · disabled" if entry.disabled else ""),
+                        f"{manifest.name} · {key}" + (" · disabled" if entry.disabled else ""),
                         id=key,
                         disabled=False,
                     )
@@ -137,6 +139,7 @@ class SetupApp(SafeApp[None]):
     @on(Button.Pressed, "#history")
     @work(exit_on_error=False)
     async def action_history(self) -> None:
+        self.query_one("#feedback", ErrorPanel).clear_error()
         try:
             rows = await self.services.recovery.history()
             await self.push_screen_wait(
@@ -151,10 +154,11 @@ class SetupApp(SafeApp[None]):
     @on(Button.Pressed, "#restore-files")
     @work(exit_on_error=False)
     async def restore_files(self) -> None:
+        self.query_one("#feedback", ErrorPanel).clear_error()
         try:
             rows = await self.services.recovery.available(RecoveryAction.ROLLBACK)
             if not rows:
-                self.query_one("#feedback", Static).update(
+                self.query_one("#feedback", ErrorPanel).update(
                     "No file operations are available for rollback."
                 )
                 return
@@ -166,16 +170,18 @@ class SetupApp(SafeApp[None]):
             if not value or value not in {r.operation_id for r in rows}:
                 return
             plan = await self.services.recovery.rollback(UUID(value))
+            approval = Approval.capture(plan)
             detail = "\n".join([plan.plan.summary, *(r.description() for r in plan.plan.resources)])
             if await self.push_screen_wait(Confirm(detail, "Restore approved files")):
-                result = await self.services.operations.apply(plan)
-                self.query_one("#feedback", Static).update(result.message)
+                result = await self.services.operations.apply(approval)
+                self.query_one("#feedback", ErrorPanel).show_result(result)
         except Exception as failure:
             await self._show_failure(failure, stage="rollback")
 
     @on(Button.Pressed, "#recover")
     @work(exit_on_error=False)
     async def recover(self) -> None:
+        self.query_one("#feedback", ErrorPanel).clear_error()
         try:
             await self.review_recovery()
         except Exception as failure:
@@ -183,34 +189,20 @@ class SetupApp(SafeApp[None]):
 
     async def review_recovery(self) -> None:
         resumable = await self.services.recovery.available(RecoveryAction.RESUME)
-        historical = await self.services.recovery.available(RecoveryAction.RECONCILE)
-        rows = [*resumable, *historical]
+        rows = resumable
         if not rows:
-            self.query_one("#feedback", Static).update("No unfinished operations.")
+            self.query_one("#feedback", ErrorPanel).update("No unfinished operations.")
             return
         value = await self.push_screen_wait(
             Prompt("Operation to inspect\n" + "\n".join(history_line(r) for r in rows))
         )
-        if value and value in {r.operation_id for r in historical}:
-            plan = await self.services.recovery.preview_reconciliation(UUID(value))
-            self.query_one("#feedback", Static).update(plan.result.message)
-            if plan.result.outcome is Outcome.COMPLETE and await self.push_screen_wait(
-                Confirm(
-                    "\n".join(
-                        [plan.result.message, *(r.description() for r in plan.result.resources)]
-                    ),
-                    "Confirm historical reconciliation",
-                )
-            ):
-                result = await self.services.recovery.reconcile(plan)
-                self.query_one("#feedback", Static).update(result.message)
-            return
         if value and value in {r.operation_id for r in resumable}:
             result = await self.services.recovery.inspect(UUID(value))
-            self.query_one("#feedback", Static).update(result.message)
+            self.query_one("#feedback", ErrorPanel).show_result(result)
             if result.outcome != Outcome.NEEDS_USER_ACTION:
                 return
             resume = await self.services.recovery.plan(UUID(value))
+            approval = Approval.capture(resume.snapshot)
             lines = ["Verify and finish operation " + value]
             for step in resume.snapshot.plan.steps:
                 if step.step_key in resume.remaining:
@@ -233,12 +225,13 @@ class SetupApp(SafeApp[None]):
                     response = await prompt.ask(self)
                     return SecretBytes(response.get_secret_value().encode()) if response else None
 
-                resumed = await self.services.recovery.apply(resume, authorize)
-                self.query_one("#feedback", Static).update(resumed.message)
+                resumed = await self.services.recovery.apply(resume, approval, authorize)
+                self.query_one("#feedback", ErrorPanel).show_result(resumed)
 
     @on(Button.Pressed, "#add")
     @work(exit_on_error=False)
     async def add(self) -> None:
+        self.query_one("#feedback", ErrorPanel).clear_error()
         try:
             link = await self.push_screen_wait(
                 Prompt("HTTPS release URL or absolute path to a release manifest")
@@ -261,7 +254,7 @@ class SetupApp(SafeApp[None]):
                 Prompt("Independently verified SHA-256 of this release (blank: latest available)")
             )
             if digest is not None:
-                feedback = self.query_one("#feedback", Static)
+                feedback = self.query_one("#feedback", ErrorPanel)
 
                 async def progress(message: str) -> None:
                     feedback.update(message)
@@ -269,7 +262,6 @@ class SetupApp(SafeApp[None]):
                 state = await self.services.plugins.activate(
                     release,
                     digest or release.digest,
-                    Path(link).parent if link.startswith("/") else None,
                     progress,
                 )
                 await self.reload_catalog()

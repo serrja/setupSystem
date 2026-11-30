@@ -11,18 +11,24 @@ import tempfile
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
+import anyio
 import typer
 from pydantic import Field, model_validator
-from setup_system_sdk.downloads import GITHUB_RELEASE_HOSTS, DownloadPolicy, read_https
-from setup_system_sdk.enums.lifecycle import LifecycleAction, PackageAction, ServiceAction
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.enums.resources import ResourceEffect, ResourceOwnership
-from setup_system_sdk.files.system_paths import protected
-from setup_system_sdk.plugin import owned_resources
-from setup_system_sdk.processes import CancellationPolicy, run_command
-from setup_system_sdk.releases import GithubRelease
-from setup_system_sdk.schemas.common import Identifier, Inputs
-from setup_system_sdk.schemas.operation import Plan, Resource, Result
+from setup_system_debian_platform.packages import PackageAction, PackageResource, ServiceAction
+from setup_system_sdk.adapters.downloads import GITHUB_RELEASE_HOSTS
+from setup_system_sdk.adapters.github_releases import GithubRelease
+from setup_system_sdk.adapters.posix.system_paths import protected
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
+from setup_system_sdk.contracts.common import Identifier, Inputs
+from setup_system_sdk.contracts.constraints import Digest
+from setup_system_sdk.contracts.enums.errors import ErrorCode
+from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
+from setup_system_sdk.contracts.enums.operation import CancellationPolicy, Outcome
+from setup_system_sdk.contracts.enums.resources import ResourceEffect, ResourceOwnership
+from setup_system_sdk.contracts.failures import FailureReport, OperationError
+from setup_system_sdk.contracts.operations import Plan, Result
+from setup_system_sdk.contracts.resources import Resource
+from setup_system_sdk.ports.download import DownloadPolicy
 
 from setup_plugin_debian.adapters.layout import (
     INSTALLED,
@@ -80,7 +86,7 @@ class Packages(Inputs):
         if (
             len(rows) != 1
             or rows[0].identity not in self.retired_names
-            or rows[0].effect != "remove"
+            or rows[0].effect != ResourceEffect.REMOVE
         ):
             raise ValueError("Select exactly one reviewed retired package")
 
@@ -108,6 +114,7 @@ class RetiredPackage(Inputs):
 
 
 class Approval(Inputs):
+    release_digest: Digest
     plugin_id: Identifier
     action_id: (
         Literal[LifecycleAction.INSTALL, LifecycleAction.UPDATE, LifecycleAction.UNINSTALL]
@@ -132,24 +139,24 @@ def apt_environment(root: Path) -> dict[str, str]:
     }
 
 
-def query(argv: list[str], root: Path, timeout: int = 30, *, stage: Path | None = None) -> str:
-    result = run_command(
+def query(
+    io: WorkerThreadIO, argv: list[str], root: Path, timeout: int = 30, *, stage: Path | None = None
+) -> str:
+    result = io.command(
         argv,
         env=apt_environment(root) | ({"TMPDIR": str(stage)} if stage else {}),
         cwd="/",
         stdin=subprocess.DEVNULL,
-        discard_stderr=True,
         check=False,
         max_output_bytes=2_000_000,
         timeout=timeout,
     )
-    if result.returncode:
-        raise ValueError("APT could not resolve the approved signed package source")
+    result.check_returncode()
     return result.stdout
 
 
-def installed(package: str) -> str | None:
-    result = run_command(
+def installed(io: WorkerThreadIO, package: str) -> str | None:
+    result = io.command(
         ["/usr/bin/dpkg-query", "-W", "-f=${Status}|${Version}", "--", package],
         stdin=subprocess.DEVNULL,
         check=False,
@@ -223,16 +230,16 @@ def closure(output: str) -> dict[str, tuple[str | None, str]]:
     return installs
 
 
-def archive(stage: Path, packages: Packages) -> tuple[Path, str] | None:
+def archive(io: WorkerThreadIO, stage: Path, packages: Packages) -> tuple[Path, str] | None:
     release = packages.release
     if release is None:
         return None
     if not release.github or len(packages.names) != 1:
         raise ValueError("An official release requires one package identity")
-    arch, supported = current_target()
+    arch, supported = current_target(io)
     if not supported:
         raise ValueError("Unsupported Debian target")
-    metadata = read_https(
+    metadata = io.download(
         f"https://api.github.com/repos/{release.github}/releases/latest",
         DownloadPolicy(frozenset({"api.github.com"}), 1024 * 1024, 20, follow_redirects=False),
     )
@@ -251,7 +258,7 @@ def archive(stage: Path, packages: Packages) -> tuple[Path, str] | None:
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{1,180}\.deb", filename):
         raise ValueError("Invalid official Debian package name")
     url, expected = latest.asset(release.github, filename)
-    content = read_https(url, DownloadPolicy(GITHUB_RELEASE_HOSTS, 350 * 1024 * 1024, 30))
+    content = io.download(url, DownloadPolicy(GITHUB_RELEASE_HOSTS, 350 * 1024 * 1024, 30))
     checksum = hashlib.sha256(content).hexdigest()
     if checksum != expected:
         raise ValueError("Release archive digest differs")
@@ -259,6 +266,7 @@ def archive(stage: Path, packages: Packages) -> tuple[Path, str] | None:
     path.write_bytes(content)
     path.chmod(0o644)
     identity = query(
+        io,
         [
             "/usr/bin/dpkg-deb",
             "--show",
@@ -281,13 +289,13 @@ UNIT_ROOTS = (
 )
 
 
-def unit_info(service: str) -> dict[str, str]:
+def unit_info(io: WorkerThreadIO, service: str) -> dict[str, str]:
     paths = {root / service for root in UNIT_ROOTS}
     for path in paths:
         if path.is_symlink():
             raise ValueError("A system unit link or administrator mask requires review")
         protected(path, directory=False)
-    state = run_command(
+    state = io.command(
         [
             "/usr/bin/systemctl",
             "--system",
@@ -299,14 +307,14 @@ def unit_info(service: str) -> dict[str, str]:
         env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
         check=False,
         timeout=10,
-        discard_stderr=True,
     )
+    if state.returncode not in {0, 4}:
+        state.check_returncode()
     facts = dict(line.split("=", 1) for line in state.stdout.splitlines() if "=" in line)
-    if (
-        state.returncode not in {0, 4}
-        or facts.get("LoadState") not in {"loaded", "not-found"}
-        or facts.get("ActiveState") not in {"inactive", "active"}
-    ):
+    if facts.get("LoadState") not in {"loaded", "not-found"} or facts.get("ActiveState") not in {
+        "inactive",
+        "active",
+    }:
         raise ValueError("Cannot verify the system manager service state")
     fragment = facts.get("FragmentPath", "")
     if (fragment and Path(fragment) not in paths) or (
@@ -316,16 +324,16 @@ def unit_info(service: str) -> dict[str, str]:
     return facts
 
 
-def require_idle(packages: Packages) -> None:
+def require_idle(io: WorkerThreadIO, packages: Packages) -> None:
     rule = packages.requires_idle
     if rule is None:
         return
-    if unit_info(rule.service)["ActiveState"] != "inactive":
+    if unit_info(io, rule.service)["ActiveState"] != "inactive":
         raise ValueError("Disconnect the client and stop its active service before updating")
     for process in rule.processes:
         if (
-            run_command(
-                ["/usr/bin/pgrep", "-x", process], check=False, timeout=10, discard_output=True
+            io.command(
+                ["/usr/bin/pgrep", "-x", process], check=False, timeout=10, stream_output=True
             ).returncode
             != 1
         ):
@@ -341,29 +349,29 @@ def keyring(path: Path) -> None:
         raise ValueError("The Debian archive keyring must be a protected regular file") from exc
 
 
-def resolve(root: Path, stage: Path, folder: Path, packages: Packages) -> Plan:
+def resolve(io: WorkerThreadIO, root: Path, stage: Path, folder: Path, packages: Packages) -> Plan:
     if not packages.names:
         return Plan(outcome=Outcome.BLOCKED, summary="This catalog permits only package removal")
     keyring(Path("/usr/share/keyrings/debian-archive-keyring.pgp"))
     opts = options(root, stage, folder, packages)
     for name in ("lists", "archives"):
         (stage / name).mkdir(mode=0o755)
-    query(["/usr/bin/apt-get", *opts, "update", "--error-on=any"], root, 180)
-    external = archive(stage, packages)
+    query(io, ["/usr/bin/apt-get", *opts, "update", "--error-on=any"], root, 180)
+    external = archive(io, stage, packages)
     targets = [str(external[0])] if external else packages.candidates()
     args = ["--no-remove", "--no-install-recommends", "install", "--", *targets]
-    rows = closure(query(["/usr/bin/apt-get", *opts, "--simulate", *args], root))
+    rows = closure(query(io, ["/usr/bin/apt-get", *opts, "--simulate", *args], root))
     if any(name in rows and rows[name][0] is not None for name in packages.names):
-        require_idle(packages)
+        require_idle(io, packages)
     resources = []
     for name in sorted(set(rows) | set(packages.names)):
-        before = installed(name)
+        before = installed(io, name)
         if name not in rows:
             if before is None:
                 raise ValueError("Package was absent from the resolved transaction")
             resources.append(
                 Resource(
-                    kind="package",
+                    kind=PackageResource.PACKAGE,
                     identity=name,
                     ownership=ResourceOwnership.PREEXISTING
                     if name in packages.names
@@ -379,13 +387,13 @@ def resolve(root: Path, stage: Path, folder: Path, packages: Packages) -> Plan:
         if external and name in packages.names:
             hashes = {external[1]}
         else:
-            metadata = query(["/usr/bin/apt-cache", *opts, "show", "--", f"{name}={new}"], root)
+            metadata = query(io, ["/usr/bin/apt-cache", *opts, "show", "--", f"{name}={new}"], root)
             hashes = set(re.findall(r"(?m)^SHA256: ([0-9a-f]{64})$", metadata))
         if len(hashes) != 1:
             raise ValueError("Missing or ambiguous package digest")
         resources.append(
             Resource(
-                kind="package",
+                kind=PackageResource.PACKAGE,
                 identity=name,
                 ownership=ResourceOwnership.CREATED if old is None else ResourceOwnership.MODIFIED,
                 before=before,
@@ -405,13 +413,14 @@ def resolve(root: Path, stage: Path, folder: Path, packages: Packages) -> Plan:
     )
 
 
-def package_plan(folder: Path) -> Plan:
-    if not current_target()[1]:
+def package_plan(io: WorkerThreadIO, folder: Path) -> Plan:
+    if not current_target(io)[1]:
         return Plan(
             outcome=Outcome.BLOCKED, summary="Requires supported Debian 13 and native architecture"
         )
     with tempfile.TemporaryDirectory(prefix="setup-system-apt-plan-") as directory:
         return resolve(
+            io,
             resource_root(),
             Path(directory),
             folder,
@@ -419,26 +428,27 @@ def package_plan(folder: Path) -> Plan:
         )
 
 
-def removal(root: Path, packages: Packages, selected: list[Resource]) -> Plan:
-    if not current_target()[1]:
+def removal(io: WorkerThreadIO, root: Path, packages: Packages, selected: list[Resource]) -> Plan:
+    if not current_target(io)[1]:
         return Plan(outcome=Outcome.BLOCKED, summary="Package removal requires supported Debian")
     rows = []
     for row in selected:
         if (
-            row.kind != "package"
+            row.kind != PackageResource.PACKAGE
             or not row.cleanup
-            or row.ownership != "created"
+            or row.ownership != ResourceOwnership.CREATED
             or not packages.accepts_removal(row.identity)
             or row.before is None
-            or row.effect != "remove"
+            or row.effect != ResourceEffect.REMOVE
         ):
             raise ValueError("Package removal lacks a reviewed native ownership record")
-        version = installed(row.identity)
+        version = installed(io, row.identity)
         if version is None:
             continue
         if version != row.before:
             raise ValueError("Package changed after installation")
         status = query(
+            io,
             [
                 "/usr/bin/dpkg-query",
                 "-W",
@@ -452,14 +462,14 @@ def removal(root: Path, packages: Packages, selected: list[Resource]) -> Plan:
             len(status) != 4
             or status[0] != "install"
             or "yes" in status[1:3]
-            or status[3] not in {current_target()[0], "all"}
+            or status[3] not in {current_target(io)[0], "all"}
         ):
             raise ValueError("Refusing a held, protected, essential or foreign package")
         rows.append(row)
     if not rows:
         return Plan(outcome=Outcome.NO_CHANGES, summary="Owned application packages are absent")
     names = {r.identity for r in rows}
-    output = query(["/usr/bin/apt-get", "--simulate", "remove", "--", *sorted(names)], root)
+    output = query(io, ["/usr/bin/apt-get", "--simulate", "remove", "--", *sorted(names)], root)
     found = set()
     for line in output.splitlines():
         if not line.startswith(("Inst ", "Conf ", "Remv ", "Purg ")):
@@ -470,7 +480,7 @@ def removal(root: Path, packages: Packages, selected: list[Resource]) -> Plan:
         found.add(match[1])
     if found != names:
         raise ValueError("The APT removal closure includes unowned packages")
-    require_idle(packages)
+    require_idle(io, packages)
     return Plan(
         summary="Remove the reviewed application packages",
         resources=sorted(rows, key=lambda r: r.identity),
@@ -478,24 +488,29 @@ def removal(root: Path, packages: Packages, selected: list[Resource]) -> Plan:
     )
 
 
-def uninstall_plan(folder: Path, retired_name: str | None = None) -> Plan:
+def uninstall_plan(
+    io: WorkerThreadIO,
+    holdings: tuple[Resource, ...],
+    folder: Path,
+    retired_name: str | None = None,
+) -> Plan:
     packages = Packages.model_validate_json((folder / "apt.json").read_bytes())
     if retired_name is not None and retired_name not in packages.retired_names:
         raise ValueError("Select a package from the protected retired list")
     selection = [
         Resource(
-            kind="package",
+            kind=PackageResource.PACKAGE,
             identity=r.identity,
             effect=ResourceEffect.REMOVE,
             ownership=ResourceOwnership.CREATED,
             before=r.after,
             cleanup=True,
         )
-        for r in owned_resources()
-        if r.kind == "package"
+        for r in holdings
+        if r.kind == PackageResource.PACKAGE
         and packages.accepts_removal(r.identity)
         and (retired_name is None or r.identity == retired_name)
-        and r.ownership == "created"
+        and r.ownership == ResourceOwnership.CREATED
         and r.cleanup
         and r.after is not None
     ]
@@ -504,14 +519,14 @@ def uninstall_plan(folder: Path, retired_name: str | None = None) -> Plan:
             outcome=Outcome.NO_CHANGES,
             summary="No owned application packages to remove.",
         )
-    return removal(resource_root(), packages, selection)
+    return removal(io, resource_root(), packages, selection)
 
 
-def verify_packages(plan: Plan) -> Result:
+def verify_packages(io: WorkerThreadIO, plan: Plan) -> Result:
     good = bool(plan.resources) and all(
-        (installed(row.identity) is None)
-        if row.effect == "remove"
-        else (row.after is not None and installed(row.identity) == row.after)
+        (installed(io, row.identity) is None)
+        if row.effect == ResourceEffect.REMOVE
+        else (row.after is not None and installed(io, row.identity) == row.after)
         for row in plan.resources
     )
     return Result.observed(
@@ -521,18 +536,64 @@ def verify_packages(plan: Plan) -> Result:
     )
 
 
-def catalog_relative(plugin_id: str) -> str:
+class PackageCatalog(Inputs):
+    plugin_id: Identifier
+    version: str
+    release_digest: Digest
+    relative: str
+    sha256: Digest
+
+
+def catalog_path(io: WorkerThreadIO, plugin_id: str, release_digest: str) -> Path:
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", plugin_id):
         raise ValueError("Invalid package catalog owner")
-    package = "setup_plugin_" + plugin_id.replace("-", "_")
-    return f"plugins/{plugin_id}/{package}/resources/apt.json"
+    relative = f"package_catalogs/{plugin_id}.json"
+    descriptor = INSTALLED / relative
+    if not descriptor.exists():
+        raise OperationError(
+            FailureReport(
+                code=ErrorCode.NATIVE_EXECUTOR_MISSING,
+                stage="package_catalog",
+                plugin_id=plugin_id,
+                message=(
+                    f"Install the native package catalog for {plugin_id} release {release_digest}."
+                ),
+            )
+        )
+    require_installed_resource(io, descriptor, relative)
+    binding = PackageCatalog.model_validate_json(descriptor.read_bytes())
+    if binding.plugin_id != plugin_id or binding.release_digest != release_digest:
+        raise OperationError(
+            FailureReport(
+                code=ErrorCode.NATIVE_EXECUTOR_VERSION_MISMATCH,
+                stage="package_catalog",
+                plugin_id=plugin_id,
+                message=f"Required {plugin_id} release {release_digest}. "
+                f"Installed catalog {binding.version} ({binding.release_digest}).",
+            )
+        )
+    path = INSTALLED / binding.relative
+    if not path.is_relative_to(INSTALLED / "plugins" / plugin_id):
+        raise ValueError("Package catalog is outside its owning plugin")
+    require_installed_resource(io, path, binding.relative)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != binding.sha256:
+        raise ValueError("Installed package catalog digest differs from its native descriptor")
+    return path
 
 
-def apply_packages(plugin_id: str, action_id: str, plan: Plan) -> None:
+def apply_packages(
+    io: WorkerThreadIO, plugin_id: str, release_digest: str, action_id: str, plan: Plan
+) -> None:
     approval = Approval.model_validate(
-        {"plugin_id": plugin_id, "action_id": action_id, "plan": plan}
+        {
+            "plugin_id": plugin_id,
+            "release_digest": release_digest,
+            "action_id": action_id,
+            "plan": plan,
+        }
     )
     run_native_play(
+        io,
         plugin_id,
         "@apt",
         {"approval": approval.model_dump(mode="json")},
@@ -540,30 +601,28 @@ def apply_packages(plugin_id: str, action_id: str, plan: Plan) -> None:
     )
 
 
-def privileged(approval: Approval) -> None:
-    if os.geteuid() != 0 or not current_target()[1]:
+def privileged(io: WorkerThreadIO, approval: Approval) -> None:
+    if os.geteuid() != 0 or not current_target(io)[1]:
         raise ValueError("Unsupported package execution context")
-    relative = catalog_relative(approval.plugin_id)
-    source = INSTALLED / relative
-    require_installed_resource(source, relative)
+    source = catalog_path(io, approval.plugin_id, approval.release_digest)
     packages = Packages.model_validate_json(source.read_bytes())
     if approval.action_id in SERVICE_TRANSITIONS:
         if (
-            approval.plan != service_plan(approval.action_id, packages)
+            approval.plan != service_plan(io, approval.action_id, packages)
             or approval.plan.outcome != Outcome.READY
             or not packages.service
         ):
             raise ValueError("Service facts changed after confirmation")
         verb = SERVICE_TRANSITIONS[ServiceAction(approval.action_id)][0]
-        rc = run_command(
+        rc = io.command(
             ["/usr/bin/systemctl", "--system", "--no-ask-password", verb, packages.service],
             cancellation=CancellationPolicy.SAFE_BOUNDARY,
             check=False,
-            discard_output=True,
+            stream_output=True,
         )
         if (
             rc.returncode
-            or service_plan(approval.action_id, packages).outcome != Outcome.NO_CHANGES
+            or service_plan(io, approval.action_id, packages).outcome != Outcome.NO_CHANGES
         ):
             raise ValueError("System service transition requires inspection")
         return
@@ -574,9 +633,9 @@ def privileged(approval: Approval) -> None:
         if approval.action_id is PackageAction.REMOVE_RETIRED:
             packages.check_retired_selection(approval.plan.resources)
         confirmed = (
-            removal(INSTALLED, packages, approval.plan.resources)
+            removal(io, INSTALLED, packages, approval.plan.resources)
             if removing
-            else resolve(INSTALLED, stage, source.parent, packages)
+            else resolve(io, INSTALLED, stage, source.parent, packages)
         )
         if confirmed != approval.plan or confirmed.outcome != Outcome.READY:
             raise ValueError("Package plan changed at privilege boundary")
@@ -585,7 +644,7 @@ def privileged(approval: Approval) -> None:
         receipt.chmod(0o600)
         hook = f"{NATIVE_PYTHON} -I -B -m setup_plugin_debian.adapters.apt check {stage}"
         if removing:
-            subprocess.run(
+            io.command(
                 [
                     "/usr/bin/apt-get",
                     "-o",
@@ -600,8 +659,8 @@ def privileged(approval: Approval) -> None:
                 check=True,
                 env=apt_environment(INSTALLED),
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                output_fd=sys.stderr.fileno(),
+                cancellation=CancellationPolicy.SAFE_BOUNDARY,
             )
             return
         targets = (
@@ -624,18 +683,18 @@ def privileged(approval: Approval) -> None:
             *targets,
         ]
         with defer_services(Path("/usr/sbin/policy-rc.d")):
-            subprocess.run(
+            io.command(
                 args,
                 check=True,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                output_fd=sys.stderr.fileno(),
+                cancellation=CancellationPolicy.SAFE_BOUNDARY,
                 cwd="/",
                 env=apt_environment(INSTALLED),
             )
 
 
-def check(stage: Path) -> None:
+def check(io: WorkerThreadIO, stage: Path) -> None:
     if (
         os.geteuid() != 0
         or stage.parent != Path("/run")
@@ -645,34 +704,32 @@ def check(stage: Path) -> None:
     receipt = stage / "approval.json"
     protected(receipt, directory=False)
     approval = Approval.model_validate_json(receipt.read_bytes())
-    relative = catalog_relative(approval.plugin_id)
-    package_file = INSTALLED / relative
-    require_installed_resource(package_file, relative)
+    package_file = catalog_path(io, approval.plugin_id, approval.release_digest)
     packages = Packages.model_validate_json(package_file.read_bytes())
     if any(
         r.identity in packages.names and r.before is not None and r.before != r.after
         for r in approval.plan.resources
     ):
-        require_idle(packages)
+        require_idle(io, packages)
     if approval.action_id is PackageAction.REMOVE_RETIRED:
         packages.check_retired_selection(approval.plan.resources)
-    verify_hook(stage, approval)
+    verify_hook(io, stage, approval)
     if approval.action_id in REMOVALS and packages.removal_guard:
         if any(not packages.accepts_removal(r.identity) for r in approval.plan.resources):
             raise ValueError("Removal guard belongs to a different package")
         guard = package_file.parent.parent / "adapters" / packages.removal_guard
-        require_installed_resource(guard, guard.relative_to(INSTALLED).as_posix())
-        run_command(
+        require_installed_resource(io, guard, guard.relative_to(INSTALLED).as_posix())
+        io.command(
             [str(NATIVE_PYTHON), "-I", "-B", str(guard)],
             timeout=30,
             stdin=subprocess.DEVNULL,
             env=apt_environment(INSTALLED),
             cwd="/",
-            discard_output=True,
+            stream_output=True,
         )
 
 
-def verify_hook(stage: Path, approval: Approval) -> None:
+def verify_hook(io: WorkerThreadIO, stage: Path, approval: Approval) -> None:
     expected = {r.identity: r for r in approval.plan.resources if r.before != r.after}
     stream = iter(sys.stdin)
     if next(stream, "").strip() != "VERSION 3":
@@ -681,7 +738,7 @@ def verify_hook(stage: Path, approval: Approval) -> None:
         if not line.strip():
             break
     seen: set[tuple[str, str]] = set()
-    arch, supported = current_target()
+    arch, supported = current_target(io)
     if not supported:
         raise ValueError("Unsupported native package architecture")
     for line in stream:
@@ -693,7 +750,7 @@ def verify_hook(stage: Path, approval: Approval) -> None:
         if approval.action_id in REMOVALS:
             if (
                 resource is None
-                or resource.effect != "remove"
+                or resource.effect != ResourceEffect.REMOVE
                 or not resource.before
                 or action != "**REMOVE**"
                 or old != resource.before
@@ -746,10 +803,10 @@ def verify_hook(stage: Path, approval: Approval) -> None:
         raise ValueError("Actual dpkg package closure differs")
 
 
-def service_plan(action: str, packages: Packages) -> Plan:
+def service_plan(io: WorkerThreadIO, action: str, packages: Packages) -> Plan:
     if not packages.service or action not in SERVICE_TRANSITIONS:
         raise ValueError("Unapproved service action")
-    facts = unit_info(packages.service)
+    facts = unit_info(io, packages.service)
     if facts["LoadState"] != "loaded":
         return Plan(
             outcome=Outcome.BLOCKED, summary="Install and review the protected system unit first"
@@ -761,7 +818,7 @@ def service_plan(action: str, packages: Packages) -> Plan:
         summary=f"Set system unit {packages.service} to {desired}",
         resources=[
             Resource(
-                kind="service",
+                kind=PackageResource.SERVICE,
                 identity="system/" + packages.service,
                 ownership=ResourceOwnership.MODIFIED,
                 before=active,
@@ -777,25 +834,34 @@ cli = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
 
 @cli.command("apply")
 def apply_command() -> None:
+    anyio.run(native_call, lambda io: _apply_command(io))
+
+
+def _apply_command(
+    io: WorkerThreadIO,
+) -> None:
     """Apply a bounded, approved package transaction from standard input."""
     raw = sys.stdin.buffer.read(262145)
     if len(raw) > 262144:
         raise ValueError("Package approval exceeds request size limit")
-    privileged(Authorization.model_validate_json(raw).approval)
+    privileged(io, Authorization.model_validate_json(raw).approval)
 
 
 @cli.command("check")
 def check_command(path: Path) -> None:
+    anyio.run(native_call, lambda io: _check_command(io, path))
+
+
+def _check_command(io: WorkerThreadIO, path: Path) -> None:
     """Check the reviewed package state for a transaction hook."""
-    check(path)
+    check(io, path)
 
 
 if __name__ == "__main__":
     try:
         cli()
-    except Exception:
-        typer.echo(
-            "Error [native_executor_unavailable]: Package operation did not complete.",
-            err=True,
-        )
-        raise SystemExit(1) from None
+    except Exception as exc:
+        from setup_system_sdk.adapters.failure_reporting import describe_failure, failure_report
+
+        typer.echo(describe_failure(failure_report(exc, stage="native_execution")), err=True)
+        raise SystemExit(1) from exc

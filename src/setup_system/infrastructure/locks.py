@@ -7,7 +7,7 @@ from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 
 import anyio
-from setup_system_sdk.files.user_storage import private_directory
+from setup_system_sdk.operations.files.user_storage import private_directory
 
 
 @asynccontextmanager

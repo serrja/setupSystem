@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from uuid import UUID
 
-from setup_system_sdk.processes import run_command
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
 
 
 def architecture(machine: str) -> str:
@@ -33,15 +33,16 @@ def get_release() -> dict[str, str]:
         return {}
 
 
-def current_target(release: Mapping[str, str] | None = None) -> tuple[str, bool]:
+def current_target(
+    io: WorkerThreadIO, release: Mapping[str, str] | None = None
+) -> tuple[str, bool]:
     facts = get_release() if release is None else release
     machine = platform.machine()
     dpkg_arch = None
     if facts.get("ID") == "debian":
         try:
-            dpkg_arch = run_command(
+            dpkg_arch = io.command(
                 ["/usr/bin/dpkg", "--print-architecture"],
-                discard_stderr=True,
                 timeout=5,
             ).stdout.strip()
         except (OSError, subprocess.SubprocessError):

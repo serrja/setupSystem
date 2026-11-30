@@ -4,42 +4,67 @@ import hashlib
 import os
 import signal
 import subprocess
+from functools import partial
 from pathlib import Path
 
 import anyio
 from anyio.abc import Process
 from pydantic import SecretBytes
-from setup_system_sdk.enums.operation import WorkerMethod
-from setup_system_sdk.files.system_paths import protected
-from setup_system_sdk.native_execution import NativeRequest, ProviderBinding
-from setup_system_sdk.native_execution import TrustedExecution as TrustedExecution
-from setup_system_sdk.operations import Executor, Receipt, Snapshot, StepPlan
-from setup_system_sdk.processes import CancellationPolicy, ProcessRunner, ProcessSpec
-from setup_system_sdk.schemas.wire import LIMIT, Request
+from setup_system_sdk.adapters.failure_reporting import failure_report
+from setup_system_sdk.adapters.posix.system_paths import protected
+from setup_system_sdk.adapters.process_logs import ProcessLog, diagnostic_directory
+from setup_system_sdk.adapters.redaction import secret_values
+from setup_system_sdk.contracts.enums.errors import ErrorCode
+from setup_system_sdk.contracts.enums.operation import CancellationPolicy, WorkerMethod
+from setup_system_sdk.contracts.failures import FailureReport, OperationError
+from setup_system_sdk.contracts.native_execution import NativeRequest, ProviderBinding
+from setup_system_sdk.contracts.native_execution import TrustedExecution as TrustedExecution
+from setup_system_sdk.contracts.operations import Executor, Receipt, Snapshot, StepPlan
+from setup_system_sdk.contracts.transport import LIMIT, ExecuteRequest
+from setup_system_sdk.ports.process import ProcessPort, ProcessSpec
 
 
 class TrustStore:
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path | None) -> None:
         self.directory = directory
 
     def resolve(
         self,
         step: StepPlan,
         providers: dict[str, ProviderBinding] | None = None,
-        planned: tuple[StepPlan, ...] = (),
     ) -> TrustedExecution:
         record = self.resolve_handler(step.executor, step.handler)
-        for delegated in record.validate_providers(step, providers or {}, planned):
-            provider = self.resolve_handler(delegated.executor, delegated.handler)
-            if (provider.launcher, provider.launcher_sha256) != (
-                record.launcher,
-                record.launcher_sha256,
-            ):
-                raise ValueError("Legacy provider steps require the same installed native launcher")
+        record.validate_providers(step, providers or {})
         return record
 
     def resolve_handler(self, executor: Executor, handler: str) -> TrustedExecution:
+        if self.directory is None:
+            raise OperationError(
+                FailureReport(
+                    code=ErrorCode.NATIVE_EXECUTOR_MISSING,
+                    plugin_id=executor.plugin_id,
+                    stage="native_authorization",
+                    message=(
+                        f"No protected registry is configured for {executor.plugin_id} "
+                        f"{executor.version} ({executor.release_digest})."
+                    ),
+                    hint="Provision the matching platform executor and its protected registry.",
+                )
+            )
         path = self.directory / (executor.plugin_id + ".json")
+        if not path.exists():
+            raise OperationError(
+                FailureReport(
+                    code=ErrorCode.NATIVE_EXECUTOR_MISSING,
+                    plugin_id=executor.plugin_id,
+                    stage="native_authorization",
+                    message=(
+                        f"Missing native executor {executor.plugin_id} {executor.version} "
+                        f"({executor.release_digest}) at {path}."
+                    ),
+                    hint="Provision the matching protected native executor.",
+                )
+            )
         protected(path, directory=False)
         with path.open("rb") as stream:
             raw = stream.read(512 * 1024 + 1)
@@ -50,8 +75,21 @@ class TrustStore:
             executor.plugin_id,
             executor.version,
             executor.release_digest,
-        ) or handler not in record.allowed_handlers:
-            raise ValueError("Step is not authorized by this execution record")
+        ):
+            raise OperationError(
+                FailureReport(
+                    code=ErrorCode.NATIVE_EXECUTOR_VERSION_MISMATCH,
+                    plugin_id=executor.plugin_id,
+                    stage="native_authorization",
+                    message=(
+                        f"Required {executor.plugin_id} {executor.version} "
+                        f"({executor.release_digest}), installed {record.plugin_id} "
+                        f"{record.version} ({record.release_digest})."
+                    ),
+                )
+            )
+        if handler not in record.allowed_handlers:
+            raise ValueError(f"Handler {handler} has no grant in the installed execution record")
         for item, digest in [(record.launcher, record.launcher_sha256), *record.resources.items()]:
             if not item.is_absolute() or item.resolve() != item:
                 raise ValueError("Invalid protected execution path")
@@ -87,7 +125,7 @@ class NativeLauncher:
     """Pass one approved step to the matching installed user-mode launcher."""
 
     def __init__(
-        self, trust: TrustStore, runner: ProcessRunner, *, prompt_timeout: float = 30
+        self, trust: TrustStore, runner: ProcessPort, *, prompt_timeout: float = 30
     ) -> None:
         self.trust = trust
         self.runner = runner
@@ -104,7 +142,7 @@ class NativeLauncher:
     ) -> Receipt:
         if cancel is not None and cancel.is_set():
             raise ValueError("Authorization stopped before native execution")
-        if self.trust.resolve(step, providers, snapshot.plan.steps) != record:
+        if self.trust.resolve(step, providers) != record:
             raise ValueError("The trusted execution record changed")
         response = secret.get_secret_value()
         if not 0 < len(response) <= 1024:
@@ -113,22 +151,20 @@ class NativeLauncher:
         try:
             with os.fdopen(writer, "wb") as stream:
                 stream.write(response)
-            base = Request(
+            base = ExecuteRequest(
                 plugin_id=step.executor.plugin_id,
                 executor=step.executor,
+                action_id=snapshot.action_id,
                 operation_id=snapshot.operation_id,
                 method=WorkerMethod.EXECUTE,
                 snapshot=snapshot,
                 step_key=step.step_key,
             )
-            if record.fact_providers is None or step.capability:
-                request = base.model_dump_json().encode()
-            else:
-                request = (
-                    NativeRequest(**base.model_dump(), providers=providers or {})
-                    .model_dump_json()
-                    .encode()
-                )
+            request = (
+                NativeRequest(**base.model_dump(), providers=providers or {})
+                .model_dump_json()
+                .encode()
+            )
             if len(request) > LIMIT:
                 raise ValueError("Native request exceeds the worker message limit")
 
@@ -144,15 +180,40 @@ class NativeLauncher:
                 pass_fds=(reader,),
                 timeout=None,
                 stdout_limit=LIMIT,
-                discard_stderr=True,
                 cancellation=CancellationPolicy.SAFE_BOUNDARY,
                 safe_boundary=request_safe_boundary,
             )
-            result = await self.runner.run(spec, request, cancel=cancel)
-            if result.returncode:
-                raise ValueError("The native launcher did not return a receipt")
-            receipt = Receipt.model_validate_json(result.stdout)
-            receipt.validate_for(snapshot.operation_id, step)
-            return receipt
+            log = ProcessLog(
+                diagnostic_directory(),
+                (
+                    response.decode("utf-8", "replace"),
+                    *secret_values(snapshot.model_dump()),
+                ),
+            )
+            try:
+                result = await self.runner.run(
+                    spec, request, cancel=cancel, stderr_sink=partial(log.drain, channel="stderr")
+                )
+                if result.returncode:
+                    raise subprocess.CalledProcessError(
+                        result.returncode, spec.argv, output=result.stdout
+                    )
+                receipt = Receipt.model_validate_json(result.stdout)
+                receipt.validate_for(snapshot.operation_id, step)
+                return receipt
+            except Exception as exc:
+                detail = failure_report(
+                    exc,
+                    stage="native_execution",
+                    component=step.executor.plugin_id,
+                    operation_id=snapshot.operation_id,
+                    action_id=snapshot.action_id,
+                    generation=step.executor.generation,
+                    release_digest=step.executor.release_digest,
+                    secrets=log.secrets,
+                )
+                raise OperationError(
+                    detail.model_copy(update={"logs": (log.reference(),)})
+                ) from exc
         finally:
             os.close(reader)

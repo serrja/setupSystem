@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
-from setup_system_sdk.plugin import PluginSettings
-from setup_system_sdk.schemas.common import Inputs
+from setup_system_sdk.configuration.settings import PluginSettings
+from setup_system_sdk.contracts.common import Inputs
 
 
 class IndexWheel(BaseModel):

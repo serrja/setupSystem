@@ -2,6 +2,26 @@
 
 Generated from the plugin's Pydantic settings and action inputs.
 
+## 🧭 Action contracts
+
+| Action ID | Inputs | Step and version | Execution | Verification | File rollback |
+| --- | --- | --- | --- | --- | --- |
+| `check` | `Inputs` | `check/2` | Preview via `ActionServices.plan` | Returned with preview | — |
+| `configure` | `Identity` | `configure/2` | `IdentityFiles.execute` | `IdentityFiles.verify` | Restore reviewed changes |
+| `generate-key` | `Generate` | `generate-key/2` | `generate` | `verify_generate` | — |
+| `install` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `update` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `uninstall` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `upload-key` | `Upload` | `upload-key/2` | `upload` | `verify_upload` | — |
+| `revoke-key` | `Revoke` | `revoke-key/2` | `revoke` | `verify_revoke` | — |
+| `import-identity` | `ImportIdentity` | `import-identity/2` | `IdentityFiles.execute` | `IdentityFiles.verify` | Restore reviewed changes |
+| `use-identity` | `UseIdentity` | `use-identity/2` | `IdentityFiles.execute` | `IdentityFiles.verify` | Restore reviewed changes |
+| `remove-owned-keys` | `CleanupKeys` | `remove-owned-keys/2` | `cleanup` | `verify_cleanup` | — |
+| `configure-style` | `Style` | `configure-style/2` | `IdentityFiles.execute` | `IdentityFiles.verify` | Restore reviewed changes |
+| `verify-ssh` | `Probe` | `verify-ssh/2` | Preview via `probe_plan` | Returned with preview | — |
+| `remove-local-keys` | `RemoveLocal` | `remove-local-keys/2` | `remove_files` | `verify_remove_files` | — |
+| `remove-retired-package` | `RetiredPackage` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+
 ## ⚙️ Settings
 
 | Field | Description | Default | Constraints |

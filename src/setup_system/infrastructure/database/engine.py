@@ -7,7 +7,7 @@ import stat
 from pathlib import Path
 from typing import Protocol
 
-from setup_system_sdk.files.user_storage import private_directory, safe_file
+from setup_system_sdk.operations.files.user_storage import private_directory, safe_file
 from sqlalchemy import event
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import (

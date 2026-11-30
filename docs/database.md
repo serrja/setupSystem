@@ -1,23 +1,23 @@
 # 🗄️ Database
 
-The host uses one SQLite database at the configured local path. Its schema tracks confirmations, step receipts, changes, holdings, reservations, dependency edges and recovery records. The application initializes an empty database on first use.
+The host opens one local SQLite ledger. Its tables retain confirmations, step receipts, holdings, reservations, dependency edges and readback evidence. First use initializes an empty ledger. A recognized historical path or schema requires an explicit upgrade.
 
-## 🗄️ Schema upgrades
+## 🔄 Schema and settings upgrade
 
-Close running instances and run the migration as the account that owns the database.
+Close running instances and run the upgrade as the account that owns the data.
 
 ```sh
 setup-system migrate
 ```
 
-The migration takes an exclusive schema lease and creates a SQLite backup of an existing database. It checks an unversioned historical schema before stamping its baseline. A running instance holds a shared lease until shutdown. Worker execution and user confirmation take place outside database transactions.
+Migration takes an exclusive schema lease, backs up the database, checks referential integrity and verifies the resulting schema. A running host holds a shared lease. Worker execution and user confirmation take place outside database transactions.
 
-Migration preserves historical evidence. A historical operation without step records requires its original executor or independent readback before recovery. Empty step history provides no proof of completion.
+The default database is `$XDG_STATE_HOME/setup-system/v10/state.sqlite3`. Migration copies a historical `resources.sqlite3` into this location and retains the source and a SQLite backup. A migration record binds the source database and its durable SQLite sidecars to their SHA-256 fingerprint. Opening the relocated ledger verifies that fingerprint and leases the original while the host runs. Two independent ledgers or a later edit to the original require an explicit selection with `SETUP_SYSTEM_DATABASE_URL`.
 
-When only the historical `$XDG_STATE_HOME/setup-system/resources.sqlite3` exists, the default configuration selects it for migration. If both stores exist, select the intended database explicitly with `SETUP_SYSTEM_DATABASE_URL`.
+Migration also imports historical `plugins/<plugin>/<profile>.toml` settings into the profile's current directory. It checks TOML before publishing, verifies the bytes and keeps the original under a unique backup name. Different documents at both locations require the owner's review.
 
-## 🔄 Recovery
+## 🔐 Historical approvals
 
-A `UnitOfWork` opens an `AsyncSession` for each read or atomic write. Operation, resource and dependency repositories share the session for a transition. The writer owns the commit. Worker calls and user confirmation happen after the transaction closes.
+Revision `1400cafe0001` records SHA-256 hashes of the archived snapshot, reconciliation, recovery and step receipt bytes. It preserves their stored text, the original executor identities and the previous Alembic revisions. An archived confirmation does not receive a new approval digest.
 
-Revision `1200cafe0003` records historical approvals and reconciliation evidence. The v10 importer retains source observations and previous holdings. A partial outcome or unfinished restore keeps the historical operation unresolved. Recovery compares historical identity and independent readback with those records. Conflicting evidence keeps the operation unresolved. Existing databases require an explicit upgrade and keep their backup. [Recovery procedure](recovery.md)
+The upgrade checks outstanding operations, reservations, restorations and retained recovery receipts before switching contracts. It reports the affected operation IDs and release identities. Finish the historical work with its pinned environment while the source database still has its original schema. [Retained runtime repair](recovery.md)

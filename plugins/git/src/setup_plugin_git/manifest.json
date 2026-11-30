@@ -2,17 +2,16 @@
   "id": "git",
   "name": "Git",
   "author": "serrja",
-  "category": "applications",
-  "kind": "application",
-  "sdk": ">=3,<4",
-  "entry_point": "setup_plugin_git.plugin:Plugin",
-  "version": "2.0.0",
+  "shortcut_title": "Commit identity and SSH keys",
+  "revision": 2,
+  "sdk": "<5,>=4",
+  "entry_point": "setup_plugin_git.definition:definition",
+  "version": "3.0.0",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
-    "user-files",
-    "root",
     "account-keys",
-    "ui-code"
+    "root",
+    "user-files"
   ],
   "provides": [],
   "capabilities": [
@@ -22,10 +21,14 @@
   "dependencies": [],
   "actions": [
     {
+      "contract_version": "2",
+      "step_key": "check",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "check",
       "label": "Check Git",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -34,10 +37,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "configure",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "configure",
       "label": "Configure author identity",
+      "shortcut": "Author identity",
       "page": "actions",
       "target": "configure",
       "permissions": [
@@ -48,10 +55,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "generate-key",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "generate-key",
       "label": "Create an SSH key",
+      "shortcut": null,
       "page": "actions",
       "target": "generate-key",
       "permissions": [
@@ -62,15 +73,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "install",
       "label": "Install",
+      "shortcut": null,
       "page": "actions",
       "target": "install",
       "permissions": [
@@ -81,15 +96,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "update",
       "label": "Update",
+      "shortcut": null,
       "page": "actions",
       "target": "update",
       "permissions": [
@@ -100,15 +119,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": "program",
       "id": "uninstall",
       "label": "Uninstall",
+      "shortcut": null,
       "page": "actions",
       "target": "uninstall",
       "permissions": [
@@ -119,10 +142,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "upload-key",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "upload-key",
       "label": "Upload public SSH key",
+      "shortcut": "SSH public key",
       "page": "actions",
       "target": "upload-key",
       "permissions": [
@@ -133,10 +160,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "revoke-key",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "revoke-key",
       "label": "Revoke owned SSH key",
+      "shortcut": null,
       "page": "actions",
       "target": "revoke-key",
       "permissions": [
@@ -147,10 +178,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "import-identity",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "import-identity",
       "label": "Import repository identity",
+      "shortcut": null,
       "page": "actions",
       "target": "import-identity",
       "permissions": [
@@ -161,10 +196,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "use-identity",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "use-identity",
       "label": "Apply identity to checkout",
+      "shortcut": null,
       "page": "actions",
       "target": "use-identity",
       "permissions": [
@@ -175,10 +214,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "remove-owned-keys",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": "remote",
       "id": "remove-owned-keys",
       "label": "Revoke managed SSH keys",
+      "shortcut": null,
       "page": "actions",
       "target": "remove-owned-keys",
       "permissions": [
@@ -189,10 +232,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "configure-style",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "configure-style",
       "label": "Configure colors and aliases",
+      "shortcut": null,
       "page": "actions",
       "target": "configure-style",
       "permissions": [
@@ -203,10 +250,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "verify-ssh",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "verify-ssh",
       "label": "Verify SSH account access",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [
@@ -217,10 +268,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "remove-local-keys",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": "local",
       "id": "remove-local-keys",
       "label": "Remove managed local SSH keys",
+      "shortcut": null,
       "page": "actions",
       "target": "remove-local-keys",
       "permissions": [
@@ -231,15 +286,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "remove-retired-package",
       "label": "Remove one formerly managed package",
+      "shortcut": null,
       "page": "actions",
       "target": "remove-retired-package",
       "permissions": [
@@ -274,227 +333,10 @@
     "type": "object"
   },
   "input_schemas": {
-    "install": {
+    "check": {
       "additionalProperties": false,
       "properties": {},
       "title": "Inputs",
-      "type": "object"
-    },
-    "update": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
-    "uninstall": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
-    "remove-retired-package": {
-      "additionalProperties": false,
-      "properties": {
-        "name": {
-          "description": "Choose one package removed from this plugin's install list.",
-          "maxLength": 128,
-          "pattern": "^[a-z0-9][a-z0-9+.-]+$",
-          "title": "Formerly managed package",
-          "type": "string",
-          "ui": {
-            "choice_provider": "retired-packages",
-            "storage": "action",
-            "secret": false,
-            "visible_when": {}
-          }
-        }
-      },
-      "required": [
-        "name"
-      ],
-      "title": "RetiredPackage",
-      "type": "object"
-    },
-    "upload-key": {
-      "additionalProperties": false,
-      "properties": {
-        "host": {
-          "default": "github.com",
-          "description": "Choose the hosting service for this account operation.",
-          "maxLength": 253,
-          "minLength": 1,
-          "title": "Host",
-          "type": "string",
-          "ui": {
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        },
-        "account": {
-          "description": "Select the account whose session or resources this action will inspect.",
-          "maxLength": 100,
-          "minLength": 1,
-          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$",
-          "title": "Account",
-          "type": "string",
-          "ui": {
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        },
-        "public_key": {
-          "description": "Choose the OpenSSH public key file to associate with the remote account.",
-          "format": "path",
-          "title": "OpenSSH public key",
-          "type": "string",
-          "ui": {
-            "widget": "path",
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        },
-        "title": {
-          "description": "Enter a recognizable display label for the selected record.",
-          "maxLength": 80,
-          "minLength": 1,
-          "title": "Title",
-          "type": "string",
-          "ui": {
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        }
-      },
-      "required": [
-        "account",
-        "public_key",
-        "title"
-      ],
-      "title": "Upload",
-      "type": "object"
-    },
-    "verify-ssh": {
-      "additionalProperties": false,
-      "properties": {
-        "host": {
-          "default": "github.com",
-          "description": "Choose the hosting service for this account operation.",
-          "maxLength": 253,
-          "minLength": 1,
-          "title": "Host",
-          "type": "string",
-          "ui": {
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        },
-        "account": {
-          "description": "Select the account whose session or resources this action will inspect.",
-          "maxLength": 100,
-          "minLength": 1,
-          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$",
-          "title": "Account",
-          "type": "string",
-          "ui": {
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        },
-        "public_key": {
-          "description": "Choose the OpenSSH public key file to associate with the remote account.",
-          "format": "path",
-          "title": "OpenSSH public key",
-          "type": "string",
-          "ui": {
-            "widget": "path",
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        },
-        "login": {
-          "default": "git",
-          "description": "Enter the SSH account login shown by the hosting service.",
-          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$",
-          "title": "SSH transport user",
-          "type": "string",
-          "ui": {
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        }
-      },
-      "required": [
-        "account",
-        "public_key"
-      ],
-      "title": "Probe",
-      "type": "object"
-    },
-    "revoke-key": {
-      "additionalProperties": false,
-      "properties": {
-        "host": {
-          "default": "github.com",
-          "description": "Choose the hosting service for this account operation.",
-          "maxLength": 253,
-          "minLength": 1,
-          "title": "Host",
-          "type": "string",
-          "ui": {
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        },
-        "account": {
-          "description": "Select the account whose session or resources this action will inspect.",
-          "maxLength": 100,
-          "minLength": 1,
-          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$",
-          "title": "Account",
-          "type": "string",
-          "ui": {
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        },
-        "key_id": {
-          "description": "Select the remote public key by its server-issued identifier.",
-          "exclusiveMinimum": 0,
-          "title": "Remote key ID",
-          "type": "integer",
-          "ui": {
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        }
-      },
-      "required": [
-        "account",
-        "key_id"
-      ],
-      "title": "Revoke",
       "type": "object"
     },
     "configure": {
@@ -593,11 +435,161 @@
       "title": "Identity",
       "type": "object"
     },
-    "configure-style": {
+    "generate-key": {
       "additionalProperties": false,
-      "description": "Install the optional Git color and alias fragment.",
+      "properties": {
+        "name": {
+          "description": "A new private directory under ~/.ssh/setup-system contains the pair.",
+          "pattern": "^[a-z][a-z0-9_-]{0,47}$",
+          "title": "Key name",
+          "type": "string",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Generate",
+      "type": "object"
+    },
+    "install": {
+      "additionalProperties": false,
       "properties": {},
-      "title": "Style",
+      "title": "Inputs",
+      "type": "object"
+    },
+    "update": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "uninstall": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "upload-key": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "default": "github.com",
+          "description": "Choose the hosting service for this account operation.",
+          "maxLength": 253,
+          "minLength": 1,
+          "title": "Host",
+          "type": "string",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        },
+        "account": {
+          "description": "Select the account whose session or resources this action will inspect.",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$",
+          "title": "Account",
+          "type": "string",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        },
+        "public_key": {
+          "description": "Choose the OpenSSH public key file to associate with the remote account.",
+          "format": "path",
+          "title": "OpenSSH public key",
+          "type": "string",
+          "ui": {
+            "widget": "path",
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        },
+        "title": {
+          "description": "Enter a recognizable display label for the selected record.",
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        }
+      },
+      "required": [
+        "account",
+        "public_key",
+        "title"
+      ],
+      "title": "Upload",
+      "type": "object"
+    },
+    "revoke-key": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "default": "github.com",
+          "description": "Choose the hosting service for this account operation.",
+          "maxLength": 253,
+          "minLength": 1,
+          "title": "Host",
+          "type": "string",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        },
+        "account": {
+          "description": "Select the account whose session or resources this action will inspect.",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$",
+          "title": "Account",
+          "type": "string",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        },
+        "key_id": {
+          "description": "Select the remote public key by its server-issued identifier.",
+          "exclusiveMinimum": 0,
+          "title": "Remote key ID",
+          "type": "integer",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        }
+      },
+      "required": [
+        "account",
+        "key_id"
+      ],
+      "title": "Revoke",
       "type": "object"
     },
     "import-identity": {
@@ -678,25 +670,68 @@
       "title": "UseIdentity",
       "type": "object"
     },
-    "check": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
     "remove-owned-keys": {
       "additionalProperties": false,
       "properties": {},
       "title": "CleanupKeys",
       "type": "object"
     },
-    "generate-key": {
+    "configure-style": {
+      "additionalProperties": false,
+      "description": "Install the optional Git color and alias fragment.",
+      "properties": {},
+      "title": "Style",
+      "type": "object"
+    },
+    "verify-ssh": {
       "additionalProperties": false,
       "properties": {
-        "name": {
-          "description": "A new private directory under ~/.ssh/setup-system contains the pair.",
-          "pattern": "^[a-z][a-z0-9_-]{0,47}$",
-          "title": "Key name",
+        "host": {
+          "default": "github.com",
+          "description": "Choose the hosting service for this account operation.",
+          "maxLength": 253,
+          "minLength": 1,
+          "title": "Host",
+          "type": "string",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        },
+        "account": {
+          "description": "Select the account whose session or resources this action will inspect.",
+          "maxLength": 100,
+          "minLength": 1,
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$",
+          "title": "Account",
+          "type": "string",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        },
+        "public_key": {
+          "description": "Choose the OpenSSH public key file to associate with the remote account.",
+          "format": "path",
+          "title": "OpenSSH public key",
+          "type": "string",
+          "ui": {
+            "widget": "path",
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        },
+        "login": {
+          "default": "git",
+          "description": "Enter the SSH account login shown by the hosting service.",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$",
+          "title": "SSH transport user",
           "type": "string",
           "ui": {
             "storage": "action",
@@ -707,9 +742,10 @@
         }
       },
       "required": [
-        "name"
+        "account",
+        "public_key"
       ],
-      "title": "Generate",
+      "title": "Probe",
       "type": "object"
     },
     "remove-local-keys": {
@@ -717,6 +753,29 @@
       "description": "Remove unchanged key pairs recorded as created by this plugin.",
       "properties": {},
       "title": "RemoveLocal",
+      "type": "object"
+    },
+    "remove-retired-package": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Choose one package removed from this plugin's install list.",
+          "maxLength": 128,
+          "pattern": "^[a-z0-9][a-z0-9+.-]+$",
+          "title": "Formerly managed package",
+          "type": "string",
+          "ui": {
+            "choice_provider": "retired-packages",
+            "storage": "action",
+            "secret": false,
+            "visible_when": {}
+          }
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "RetiredPackage",
       "type": "object"
     }
   },

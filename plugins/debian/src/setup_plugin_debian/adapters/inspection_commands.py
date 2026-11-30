@@ -8,7 +8,8 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
-from setup_system_sdk.processes import MAX_OUTPUT, run_command
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.ports.process import MAX_OUTPUT
 
 COMMAND_TIMEOUT = 10
 
@@ -60,11 +61,11 @@ def _query_allowed(argv: list[str]) -> bool:
     )
 
 
-def run_inspection(argv: list[str]) -> subprocess.CompletedProcess[str]:
+def run_inspection(io: WorkerThreadIO, argv: list[str]) -> subprocess.CompletedProcess[str]:
     """Run only fixed read-only queries with no inherited proxy or account environment."""
     if not _query_allowed(argv):
         raise ValueError("Expected a fixed read-only inspection query")
-    return run_command(
+    return io.command(
         argv,
         check=False,
         stdin=subprocess.DEVNULL,
