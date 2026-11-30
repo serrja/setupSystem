@@ -8,19 +8,21 @@ import subprocess
 
 import httpx
 import yaml
-from setup_system_sdk.blocking import run_sync
-from setup_system_sdk.context import PluginContext
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.enums.resources import ResourceEffect, ResourceOwnership
-from setup_system_sdk.files.native_tool import query
-from setup_system_sdk.providers import CapabilityRequest
-from setup_system_sdk.schemas.common import Inputs, Values
-from setup_system_sdk.schemas.operation import Plan, Resource, Result
+from setup_system_debian_platform.native import TOOL, current_target
+from setup_system_debian_platform.tool import query
+from setup_system_sdk.adapters.blocking import run_sync
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.contracts.common import Inputs, Values
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.enums.resources import ResourceEffect, ResourceOwnership
+from setup_system_sdk.contracts.operations import Plan, Result
+from setup_system_sdk.contracts.providers import CapabilityRequest
+from setup_system_sdk.contracts.resources import Resource
+from setup_system_sdk.runtime.context import PluginContext
 
 from setup_plugin_snap import daemon
-from setup_plugin_snap.adapters.native import TOOL, current_target
 from setup_plugin_snap.catalog import CatalogIdentity, Selection, catalog
-from setup_plugin_snap.enums import SnapAction
+from setup_plugin_snap.enums import SnapAction, SnapResource
 from setup_plugin_snap.store import Revision, StoreSpec, latest
 
 SYSTEM_SNAP = "snapd"
@@ -72,11 +74,12 @@ def expected_identity(name: str) -> CatalogIdentity | None:
     return SYSTEM_IDENTITY if name == SYSTEM_SNAP else None
 
 
-async def observation(item: daemon.Native) -> Revision:
+async def observation(io: WorkerThreadIO, item: daemon.Native) -> Revision:
     identity = expected_identity(item.name)
     if identity and item.id != identity[0]:
         raise ValueError("The installed application has a different Store identity")
     return await daemon.actual(
+        io,
         item,
         identity[1] if identity else None,
         identity[2] if identity else "verified",
@@ -94,6 +97,7 @@ async def inventory(local: httpx.AsyncClient) -> tuple[dict[str, daemon.Native],
 
 
 async def plan_selection(
+    io: WorkerThreadIO,
     action: SnapAction,
     selection: Selection,
     local: httpx.AsyncClient,
@@ -108,7 +112,7 @@ async def plan_selection(
             raise ValueError("Expected platform architecture")
         arch = raw_arch
     elif os.geteuid() == 0:
-        arch, supported = await run_sync(current_target)
+        arch, supported = await run_sync(current_target, io)
     else:
         raise ValueError("The Snap action requires a selected platform provider")
     entries = catalog()
@@ -134,7 +138,7 @@ async def plan_selection(
         identity = expected_identity(name)
         if name in present_names and name not in current:
             raise ValueError("Inspect the installed inactive revisions before proceeding")
-        observed = await observation(current[name]) if name in current else None
+        observed = await observation(io, current[name]) if name in current else None
         old = observed.model_dump_json() if observed else None
         desired = old
         effect = ResourceEffect.ENSURE
@@ -160,6 +164,7 @@ async def plan_selection(
                             step_key="inventory",
                             payload={
                                 "action": "install",
+                                "release_digest": context.executor.release_digest,
                                 "consumer": "snap",
                                 "inventory": list(package_names),
                             },
@@ -172,7 +177,7 @@ async def plan_selection(
                 elif os.geteuid() == 0:
                     version = None
                     for package_name in entries[name].debian_packages:
-                        version = await run_sync(query, TOOL, "installed", package_name)
+                        version = await run_sync(query, io, TOOL, "installed", package_name)
                         if version:
                             break
                 else:
@@ -200,7 +205,7 @@ async def plan_selection(
         visited.add(name)
         resources.append(
             Resource(
-                kind="snap",
+                kind=SnapResource.SNAP,
                 identity=name,
                 before=old,
                 after=desired,
@@ -228,28 +233,29 @@ async def plan_selection(
     )
 
 
-async def preview(action: SnapAction, selection: Selection, context: PluginContext | None) -> Plan:
+async def preview(
+    io: WorkerThreadIO, action: SnapAction, selection: Selection, context: PluginContext | None
+) -> Plan:
     try:
         async with (
             daemon.connection() as local,
             httpx.AsyncClient(timeout=10, trust_env=False) as store,
         ):
-            return await plan_selection(action, selection, local, store, context)
-    except FAILURES:
-        return Plan(
-            outcome=Outcome.BLOCKED,
-            summary="Check snapd, installed revisions and the signed Store dependencies.",
-        )
+            return await plan_selection(io, action, selection, local, store, context)
+    except FAILURES as failure:
+        raise RuntimeError(
+            "Snap preview could not verify snapd revisions and Store dependencies"
+        ) from failure
 
 
-async def readback(local: httpx.AsyncClient, plan: Plan) -> Result:
+async def readback(io: WorkerThreadIO, local: httpx.AsyncClient, plan: Plan) -> Result:
     installed_rows, present_names = await inventory(local)
     checked = []
     for resource in plan.resources:
         item = installed_rows.get(resource.identity)
         expected = resource.after
         if item:
-            actual = (await observation(item)).model_dump_json()
+            actual = (await observation(io, item)).model_dump_json()
             matches = actual == expected
         else:
             actual = None
@@ -263,7 +269,7 @@ async def readback(local: httpx.AsyncClient, plan: Plan) -> Result:
     )
 
 
-async def apply(approval: Approval) -> None:
+async def apply(io: WorkerThreadIO, approval: Approval) -> None:
     if os.geteuid() != 0 or approval.action not in (
         SnapAction.INSTALL_APPS,
         SnapAction.UPDATE_APPS,
@@ -274,7 +280,7 @@ async def apply(approval: Approval) -> None:
         daemon.connection() as local,
         httpx.AsyncClient(timeout=10, trust_env=False) as store,
     ):
-        plan = await plan_selection(approval.action, approval.selection, local, store)
+        plan = await plan_selection(io, approval.action, approval.selection, local, store)
         if plan != approval.plan or plan.outcome is not Outcome.READY:
             raise ValueError(
                 "The platform, catalog release or installed state changed after confirmation"
@@ -284,7 +290,9 @@ async def apply(approval: Approval) -> None:
             if (
                 completed
                 and (
-                    await readback(local, Plan(summary="Completed revisions", resources=completed))
+                    await readback(
+                        io, local, Plan(summary="Completed revisions", resources=completed)
+                    )
                 ).outcome
                 is not Outcome.COMPLETE
             ):
@@ -292,7 +300,7 @@ async def apply(approval: Approval) -> None:
             items, present_names = await inventory(local)
             if row.identity in present_names and row.identity not in items:
                 raise ValueError("The snap became inactive during the operation")
-            current = await observation(items[row.identity]) if row.identity in items else None
+            current = await observation(io, items[row.identity]) if row.identity in items else None
             if (current.model_dump_json() if current else None) != row.before:
                 raise ValueError("The installed revision changed during the operation")
             if row.before == row.after:
@@ -301,14 +309,14 @@ async def apply(approval: Approval) -> None:
             if row.effect is ResourceEffect.REMOVE:
                 if current is None:
                     raise ValueError("The selected snap disappeared")
-                await daemon.preserve_data(local, current)
+                await daemon.preserve_data(io, local, current)
                 present, _ = await inventory(local)
                 if (
                     current.name not in present
-                    or await observation(present[current.name]) != current
+                    or await observation(io, present[current.name]) != current
                 ):
                     raise ValueError("The snap changed while saving its data")
-                await daemon.checked_tool("remove", current.name, transaction=True)
+                await daemon.checked_tool(io, "remove", current.name, transaction=True)
             else:
                 if row.after is None:
                     raise ValueError("The confirmed Store revision is missing")
@@ -322,10 +330,10 @@ async def apply(approval: Approval) -> None:
                 if current is None and desired.confinement == "classic":
                     command.append("--classic")
                 command.append(desired.name)
-                change = (await daemon.checked_tool(*command, transaction=True)).strip()
+                change = (await daemon.checked_tool(io, *command, transaction=True)).strip()
                 if not re.fullmatch(r"[1-9][0-9]*", change):
                     raise ValueError("Snapd returned an unknown change identity")
-                await daemon.checked_tool("watch", change, transaction=True)
+                await daemon.checked_tool(io, "watch", change, transaction=True)
             completed.append(row)
-        if (await readback(local, plan)).outcome is not Outcome.COMPLETE:
+        if (await readback(io, local, plan)).outcome is not Outcome.COMPLETE:
             raise ValueError("Snapd readback differs from the confirmed plan")

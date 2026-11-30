@@ -6,8 +6,8 @@ import stat
 import subprocess
 from pathlib import Path
 
-from setup_system_sdk.files.system_paths import protected
-from setup_system_sdk.processes import run_command
+from setup_system_sdk.adapters.posix.system_paths import protected
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
 
 PACKAGE = "setup-system"
 INSTALLED = Path("/usr/lib") / PACKAGE
@@ -21,34 +21,35 @@ def resource_root() -> Path:
     return INSTALLED
 
 
-def _query(*args: str) -> str:
+def _query(io: WorkerThreadIO, *args: str) -> str:
     try:
-        return run_command(
+        return io.command(
             list(args),
             env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
             cwd="/",
             stdin=subprocess.DEVNULL,
-            discard_stderr=True,
             timeout=30,
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Could not verify the installed Debian package") from exc
 
 
-def _package_paths() -> set[Path]:
-    status = _query("/usr/bin/dpkg-query", "-W", "-f=${Status}", PACKAGE)
+def _package_paths(
+    io: WorkerThreadIO,
+) -> set[Path]:
+    status = _query(io, "/usr/bin/dpkg-query", "-W", "-f=${Status}", PACKAGE)
     if status not in {"install ok installed", "hold ok installed"}:
         raise ValueError("The Debian package must be configured")
-    if _query("/usr/bin/dpkg", "--verify", PACKAGE):
+    if _query(io, "/usr/bin/dpkg", "--verify", PACKAGE):
         raise ValueError("The Debian package failed its integrity check")
-    return {Path(name) for name in _query("/usr/bin/dpkg-query", "-L", PACKAGE).splitlines()}
+    return {Path(name) for name in _query(io, "/usr/bin/dpkg-query", "-L", PACKAGE).splitlines()}
 
 
-def verify_installation(root: Path) -> None:
+def verify_installation(io: WorkerThreadIO, root: Path) -> None:
     """Compare package-owned resources with dpkg inventory and permissions."""
     if root != INSTALLED:
         raise ValueError("System changes require the installed Debian package")
-    owned = _package_paths()
+    owned = _package_paths(io)
     for tree in (root,):
         protected(tree)
         expected = {p for p in owned if p.is_relative_to(tree)}
@@ -88,7 +89,7 @@ def verify_installation(root: Path) -> None:
     protected(generation / "native/bin/ansible-playbook", directory=False)
 
 
-def require_installed_resource(source: Path, relative: str) -> None:
+def require_installed_resource(io: WorkerThreadIO, source: Path, relative: str) -> None:
     """Check the identity and complete package before a fixed privileged helper runs."""
     if (
         source != INSTALLED / relative
@@ -96,7 +97,7 @@ def require_installed_resource(source: Path, relative: str) -> None:
         or ".." in source.parts
     ):
         raise ValueError("This helper requires the installed Debian package")
-    verify_installation(INSTALLED)
+    verify_installation(io, INSTALLED)
     protected(source, directory=False)
     if not source.is_file():
         raise ValueError("The installed Debian helper is missing")

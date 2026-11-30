@@ -2,20 +2,24 @@
   "id": "debian",
   "name": "Debian",
   "author": "serrja",
-  "category": "system",
-  "kind": "system",
-  "sdk": ">=3,<4",
-  "entry_point": "setup_plugin_debian:Plugin",
-  "version": "1.0.0",
+  "shortcut_title": null,
+  "revision": 2,
+  "sdk": "<5,>=4",
+  "entry_point": "setup_plugin_debian.definition:definition",
+  "version": "3.0.0",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
-    "root",
-    "remove-preexisting"
+    "remove-preexisting",
+    "root"
   ],
   "provides": [
     {
+      "permissions": [
+        "remove-preexisting",
+        "root"
+      ],
       "id": "system.package-cleanup",
-      "version": "1",
+      "version": "2",
       "request_schema": {
         "$defs": {
           "JsonValue": {},
@@ -176,6 +180,11 @@
         },
         "additionalProperties": false,
         "properties": {
+          "release_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Release Digest",
+            "type": "string"
+          },
           "consumer": {
             "const": "cleanup",
             "title": "Consumer",
@@ -217,6 +226,7 @@
           }
         },
         "required": [
+          "release_digest",
           "consumer",
           "action",
           "inputs"
@@ -226,8 +236,11 @@
       }
     },
     {
+      "permissions": [
+        "root"
+      ],
       "id": "system.packages",
-      "version": "1",
+      "version": "2",
       "request_schema": {
         "$defs": {
           "JsonValue": {},
@@ -394,6 +407,11 @@
         },
         "additionalProperties": false,
         "properties": {
+          "release_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Release Digest",
+            "type": "string"
+          },
           "consumer": {
             "pattern": "^[a-z][a-z0-9_-]{0,63}$",
             "title": "Consumer",
@@ -453,6 +471,7 @@
           }
         },
         "required": [
+          "release_digest",
           "consumer",
           "action"
         ],
@@ -461,6 +480,7 @@
       }
     },
     {
+      "permissions": [],
       "id": "system.platform",
       "version": "1",
       "request_schema": {
@@ -482,11 +502,662 @@
       }
     },
     {
+      "permissions": [],
       "id": "operation.recovery",
-      "version": "1",
+      "version": "2",
       "request_schema": {
         "$defs": {
+          "ActionEvent": {
+            "additionalProperties": false,
+            "description": "A worker observation. The host binds its operation, action and plugin identity.",
+            "properties": {
+              "level": {
+                "$ref": "#/$defs/EventLevel",
+                "default": "info"
+              },
+              "phase": {
+                "$ref": "#/$defs/EventPhase"
+              },
+              "message_code": {
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                "title": "Message Code",
+                "type": "string"
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Outcome"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "details": {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "propertyNames": {
+                  "const": "resource_count"
+                },
+                "title": "Details",
+                "type": "object"
+              }
+            },
+            "required": [
+              "phase",
+              "message_code"
+            ],
+            "title": "ActionEvent",
+            "type": "object"
+          },
+          "CancellationPolicy": {
+            "enum": [
+              "terminate",
+              "safe_boundary"
+            ],
+            "title": "CancellationPolicy",
+            "type": "string"
+          },
+          "Cause": {
+            "additionalProperties": false,
+            "properties": {
+              "exception": {
+                "title": "Exception",
+                "type": "string"
+              },
+              "message": {
+                "title": "Message",
+                "type": "string"
+              },
+              "frames": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "title": "Frames",
+                "type": "array"
+              },
+              "causes": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/Cause"
+                },
+                "title": "Causes",
+                "type": "array"
+              }
+            },
+            "required": [
+              "exception",
+              "message"
+            ],
+            "title": "Cause",
+            "type": "object"
+          },
+          "DownloadFailure": {
+            "enum": [
+              "url",
+              "http",
+              "network",
+              "tls",
+              "dns",
+              "timeout",
+              "size",
+              "digest"
+            ],
+            "title": "DownloadFailure",
+            "type": "string"
+          },
+          "ErrorCode": {
+            "enum": [
+              "invalid_request",
+              "invalid_input",
+              "unavailable_choice",
+              "incompatible_plugin",
+              "unknown_action",
+              "worker_failed",
+              "worker_timeout",
+              "storage_unavailable",
+              "stale_plan",
+              "authorization",
+              "conflict",
+              "unknown_outcome",
+              "configuration_invalid",
+              "database_needs_migration",
+              "download_failed",
+              "integrity_mismatch",
+              "dependency_missing",
+              "activation_failed",
+              "capability_missing",
+              "native_executor_unavailable",
+              "internal_error",
+              "process_failed",
+              "process_timeout",
+              "dependency_conflict",
+              "incompatible_python",
+              "incompatible_wheel",
+              "invalid_archive",
+              "native_executor_missing",
+              "native_executor_version_mismatch"
+            ],
+            "title": "ErrorCode",
+            "type": "string"
+          },
+          "EventLevel": {
+            "enum": [
+              "info",
+              "warning",
+              "error"
+            ],
+            "title": "EventLevel",
+            "type": "string"
+          },
+          "EventPhase": {
+            "enum": [
+              "planned",
+              "prepared",
+              "applied",
+              "verified",
+              "unresolved",
+              "blocked"
+            ],
+            "title": "EventPhase",
+            "type": "string"
+          },
+          "Executor": {
+            "additionalProperties": false,
+            "properties": {
+              "plugin_id": {
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                "title": "Plugin Id",
+                "type": "string"
+              },
+              "version": {
+                "title": "Version",
+                "type": "string"
+              },
+              "release_digest": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Release Digest",
+                "type": "string"
+              },
+              "generation": {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[a-zA-Z0-9_-]+$",
+                "title": "Generation",
+                "type": "string"
+              }
+            },
+            "required": [
+              "plugin_id",
+              "version",
+              "release_digest",
+              "generation"
+            ],
+            "title": "Executor",
+            "type": "object"
+          },
+          "FailureReport": {
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "$ref": "#/$defs/ErrorCode"
+              },
+              "message": {
+                "minLength": 1,
+                "title": "Message",
+                "type": "string"
+              },
+              "stage": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Stage"
+              },
+              "hint": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Hint"
+              },
+              "field": {
+                "default": [],
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer"
+                    }
+                  ]
+                },
+                "title": "Field",
+                "type": "array"
+              },
+              "operation_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Operation Id"
+              },
+              "diagnostic_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Diagnostic Id"
+              },
+              "plugin_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Plugin Id"
+              },
+              "action_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Action Id"
+              },
+              "generation": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Generation"
+              },
+              "release_digest": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Release Digest"
+              },
+              "cancelled": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Cancelled"
+              },
+              "retryable": {
+                "default": false,
+                "title": "Retryable",
+                "type": "boolean"
+              },
+              "cause": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Cause"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "process": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ProcessDetails"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "http": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HTTPDetails"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "logs": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/OutputLog"
+                },
+                "title": "Logs",
+                "type": "array"
+              },
+              "related": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/FailureReport"
+                },
+                "title": "Related",
+                "type": "array"
+              },
+              "outcome": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Outcome"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "recovery": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Recovery"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "title": "FailureReport",
+            "type": "object"
+          },
+          "HTTPDetails": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/DownloadFailure"
+              },
+              "host": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Host"
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Status"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "title": "HTTPDetails",
+            "type": "object"
+          },
           "JsonValue": {},
+          "Outcome": {
+            "enum": [
+              "not_applied",
+              "no_changes",
+              "ready",
+              "changed",
+              "complete",
+              "needs_user_action",
+              "needs_reboot",
+              "cancelled",
+              "partial",
+              "blocked",
+              "failed",
+              "unknown_outcome"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "OutputLog": {
+            "additionalProperties": false,
+            "description": "An opaque reference to files in the host's private diagnostic store.",
+            "properties": {
+              "identifier": {
+                "format": "uuid",
+                "title": "Identifier",
+                "type": "string"
+              },
+              "channels": {
+                "default": [],
+                "items": {
+                  "enum": [
+                    "stdout",
+                    "stderr"
+                  ],
+                  "type": "string"
+                },
+                "title": "Channels",
+                "type": "array"
+              },
+              "stdout_missing": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Stdout Missing"
+              },
+              "stderr_missing": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Stderr Missing"
+              }
+            },
+            "required": [
+              "identifier"
+            ],
+            "title": "OutputLog",
+            "type": "object"
+          },
+          "Permission": {
+            "enum": [
+              "account-keys",
+              "account-status",
+              "client-context",
+              "native-terminal",
+              "remove-preexisting",
+              "remove-selected",
+              "root",
+              "session-output",
+              "su",
+              "sudo",
+              "user-files",
+              "user-service",
+              "user-session",
+              "vault-settings"
+            ],
+            "title": "Permission",
+            "type": "string"
+          },
+          "ProcessDetails": {
+            "additionalProperties": false,
+            "properties": {
+              "argv": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Argv",
+                "type": "array"
+              },
+              "cwd": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Cwd"
+              },
+              "exit_code": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Exit Code"
+              },
+              "signal": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Signal"
+              },
+              "timeout": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Timeout"
+              },
+              "stdout": {
+                "default": "",
+                "title": "Stdout",
+                "type": "string"
+              },
+              "stderr": {
+                "default": "",
+                "title": "Stderr",
+                "type": "string"
+              }
+            },
+            "required": [
+              "argv"
+            ],
+            "title": "ProcessDetails",
+            "type": "object"
+          },
+          "Receipt": {
+            "additionalProperties": false,
+            "properties": {
+              "revision": {
+                "const": 4,
+                "default": 4,
+                "title": "Revision",
+                "type": "integer"
+              },
+              "operation_id": {
+                "format": "uuid",
+                "title": "Operation Id",
+                "type": "string"
+              },
+              "step_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                "title": "Step Key",
+                "type": "string"
+              },
+              "executor": {
+                "$ref": "#/$defs/Executor"
+              },
+              "result": {
+                "$ref": "#/$defs/Result"
+              }
+            },
+            "required": [
+              "operation_id",
+              "step_key",
+              "executor",
+              "result"
+            ],
+            "title": "Receipt",
+            "type": "object"
+          },
           "Resource": {
             "additionalProperties": false,
             "properties": {
@@ -631,65 +1302,222 @@
             ],
             "title": "ResourceOwnership",
             "type": "string"
+          },
+          "Result": {
+            "additionalProperties": false,
+            "properties": {
+              "failure": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FailureReport"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "recovery_digest": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Recovery Digest"
+              },
+              "events": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/ActionEvent"
+                },
+                "maxItems": 64,
+                "title": "Events",
+                "type": "array"
+              },
+              "recovery_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Recovery Id"
+              },
+              "outcome": {
+                "$ref": "#/$defs/Outcome"
+              },
+              "message": {
+                "maxLength": 8192,
+                "title": "Message",
+                "type": "string"
+              },
+              "resources": {
+                "items": {
+                  "$ref": "#/$defs/Resource"
+                },
+                "maxItems": 4096,
+                "title": "Resources",
+                "type": "array"
+              }
+            },
+            "required": [
+              "outcome",
+              "message"
+            ],
+            "title": "Result",
+            "type": "object"
+          },
+          "StepPlan": {
+            "additionalProperties": false,
+            "properties": {
+              "step_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+                "title": "Step Key",
+                "type": "string"
+              },
+              "executor": {
+                "$ref": "#/$defs/Executor"
+              },
+              "handler": {
+                "pattern": "^[a-z][a-z0-9_.-]{0,79}$",
+                "title": "Handler",
+                "type": "string"
+              },
+              "capability": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-z][a-z0-9_.-]{0,79}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Capability"
+              },
+              "contract_version": {
+                "title": "Contract Version",
+                "type": "string"
+              },
+              "payload": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/JsonValue"
+                },
+                "title": "Payload",
+                "type": "object"
+              },
+              "review": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/StepReview"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "resources": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/Resource"
+                },
+                "maxItems": 4096,
+                "title": "Resources",
+                "type": "array"
+              },
+              "permissions": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/Permission"
+                },
+                "title": "Permissions",
+                "type": "array",
+                "uniqueItems": true
+              },
+              "lock_keys": {
+                "default": [],
+                "items": {
+                  "pattern": "^[a-z][a-z0-9_.-]{0,79}$",
+                  "type": "string"
+                },
+                "maxItems": 128,
+                "title": "Lock Keys",
+                "type": "array"
+              },
+              "cancellation": {
+                "$ref": "#/$defs/CancellationPolicy",
+                "default": "terminate"
+              }
+            },
+            "required": [
+              "step_key",
+              "executor",
+              "handler",
+              "contract_version"
+            ],
+            "title": "StepPlan",
+            "type": "object"
+          },
+          "StepReview": {
+            "additionalProperties": false,
+            "description": "Approved presentation and outcome; the step owns its resource observations.",
+            "properties": {
+              "summary": {
+                "maxLength": 8192,
+                "title": "Summary",
+                "type": "string"
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "title": "Warnings",
+                "type": "array"
+              },
+              "outcome": {
+                "$ref": "#/$defs/Outcome"
+              }
+            },
+            "required": [
+              "summary",
+              "warnings",
+              "outcome"
+            ],
+            "title": "StepReview",
+            "type": "object"
           }
         },
         "additionalProperties": false,
+        "description": "Bind independent package observations to their approved SDK 4 step.",
         "properties": {
-          "owner": {
-            "pattern": "^[a-z][a-z0-9_-]{0,63}$",
-            "title": "Owner",
+          "operation_id": {
+            "format": "uuid",
+            "title": "Operation Id",
             "type": "string"
+          },
+          "step": {
+            "$ref": "#/$defs/StepPlan"
           },
           "receipt": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "title": "Receipt"
-          },
-          "release_digest": {
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Release Digest",
-            "type": "string"
-          },
-          "operation": {
-            "title": "Operation",
-            "type": "string"
-          },
-          "snapshot": {
-            "additionalProperties": {
-              "$ref": "#/$defs/JsonValue"
-            },
-            "title": "Snapshot",
-            "type": "object"
-          },
-          "approved": {
-            "default": [],
-            "items": {
-              "$ref": "#/$defs/Resource"
-            },
-            "title": "Approved",
-            "type": "array"
-          },
-          "native": {
-            "default": [],
-            "items": {
-              "$ref": "#/$defs/Resource"
-            },
-            "title": "Native",
-            "type": "array"
+            "$ref": "#/$defs/Receipt"
           }
         },
         "required": [
-          "owner",
-          "release_digest",
-          "operation",
-          "snapshot"
+          "operation_id",
+          "step",
+          "receipt"
         ],
         "title": "RecoveryQuery",
         "type": "object"

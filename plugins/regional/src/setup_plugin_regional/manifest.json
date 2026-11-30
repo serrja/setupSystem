@@ -2,11 +2,11 @@
   "id": "regional",
   "name": "Regional settings",
   "author": "serrja",
-  "category": "system",
-  "kind": "system",
-  "sdk": ">=3,<4",
-  "entry_point": "setup_plugin_regional.plugin:Plugin",
-  "version": "2.0.0",
+  "shortcut_title": null,
+  "revision": 2,
+  "sdk": "<5,>=4",
+  "entry_point": "setup_plugin_regional.definition:definition",
+  "version": "3.0.0",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
     "root"
@@ -19,15 +19,19 @@
   "dependencies": [],
   "actions": [
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "update",
       "label": "Update regional tools",
+      "shortcut": null,
       "page": "actions",
       "target": "update",
       "permissions": [
@@ -38,15 +42,19 @@
       "description": "Use the signed Debian locale and console keyboard packages."
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "install",
       "label": "Install regional tools",
+      "shortcut": null,
       "page": "actions",
       "target": "install",
       "permissions": [
@@ -57,6 +65,9 @@
       "description": "Use the signed Debian locale and console keyboard packages."
     },
     {
+      "contract_version": "2",
+      "step_key": "timezone",
+      "delegate": null,
       "requires": [
         {
           "id": "system.platform",
@@ -66,6 +77,7 @@
       "cleanup_phase": null,
       "id": "timezone",
       "label": "Set timezone",
+      "shortcut": null,
       "page": "actions",
       "target": "timezone",
       "permissions": [
@@ -76,6 +88,9 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "locale",
+      "delegate": null,
       "requires": [
         {
           "id": "system.platform",
@@ -85,6 +100,7 @@
       "cleanup_phase": null,
       "id": "locale",
       "label": "Set locale",
+      "shortcut": null,
       "page": "actions",
       "target": "locale",
       "permissions": [
@@ -95,6 +111,9 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "keyboard",
+      "delegate": null,
       "requires": [
         {
           "id": "system.platform",
@@ -104,6 +123,7 @@
       "cleanup_phase": null,
       "id": "keyboard",
       "label": "Set keyboard",
+      "shortcut": null,
       "page": "actions",
       "target": "keyboard",
       "permissions": [
@@ -124,16 +144,40 @@
     "type": "object"
   },
   "input_schemas": {
+    "update": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
     "install": {
       "additionalProperties": false,
       "properties": {},
       "title": "Inputs",
       "type": "object"
     },
-    "update": {
+    "timezone": {
       "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
+      "properties": {
+        "value": {
+          "description": "Use the selected native value for this operation.",
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9/_.+-]+$",
+          "title": "Timezone",
+          "type": "string",
+          "ui": {
+            "widget": "select",
+            "choice_provider": "timezone",
+            "storage": "action",
+            "secret": false,
+            "visible_when": {}
+          }
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "Timezone",
       "type": "object"
     },
     "locale": {
@@ -186,30 +230,6 @@
         "layouts"
       ],
       "title": "Keyboard",
-      "type": "object"
-    },
-    "timezone": {
-      "additionalProperties": false,
-      "properties": {
-        "value": {
-          "description": "Use the selected native value for this operation.",
-          "maxLength": 128,
-          "pattern": "^[A-Za-z0-9/_.+-]+$",
-          "title": "Timezone",
-          "type": "string",
-          "ui": {
-            "widget": "select",
-            "choice_provider": "timezone",
-            "storage": "action",
-            "secret": false,
-            "visible_when": {}
-          }
-        }
-      },
-      "required": [
-        "value"
-      ],
-      "title": "Timezone",
       "type": "object"
     }
   },

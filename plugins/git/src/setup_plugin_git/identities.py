@@ -12,14 +12,14 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
-from setup_system_sdk.enums.resources import ResourceOwnership
-from setup_system_sdk.files.file_publication import observe
-from setup_system_sdk.files.managed_files import apply_files
-from setup_system_sdk.files.receipts import FileState
-from setup_system_sdk.files.user_storage import checked_directory, inside_home
-from setup_system_sdk.processes import run_command
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.operation import Resource
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.resources import FileResourceKind, ResourceOwnership
+from setup_system_sdk.contracts.file_receipts import FileState
+from setup_system_sdk.contracts.resources import Resource
+from setup_system_sdk.operations.files.file_publication import observe
+from setup_system_sdk.operations.files.managed_files import apply_files
+from setup_system_sdk.operations.files.user_storage import checked_directory, inside_home
 
 
 class NamedIdentity(Inputs):
@@ -82,18 +82,17 @@ class Identity(NamedIdentity):
         return value
 
 
-def git_config(path: Path, *args: str, missing: bool = False) -> str:
-    result = run_command(
+def git_config(io: WorkerThreadIO, path: Path, *args: str, missing: bool = False) -> str:
+    result = io.command(
         ["/usr/bin/git", "config", "--file", str(path), "--no-includes", *args],
         timeout=10,
         check=False,
-        discard_stderr=True,
         max_output_bytes=8192,
         stdin=subprocess.DEVNULL,
         env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())},
     )
     if result.returncode and not (missing and result.returncode == 1):
-        raise ValueError("Native Git configuration validation failed")
+        result.check_returncode()
     return result.stdout.removesuffix("\n")
 
 
@@ -105,12 +104,13 @@ class Edit:
 
     def resource(self) -> Resource:
         return Resource(
-            kind="file",
+            kind=FileResourceKind.FILE,
             identity=str(self.path),
             ownership=ResourceOwnership.CREATED
             if self.state is None
             else ResourceOwnership.MODIFIED,
             before=self.state.sha256 if self.state else None,
+            before_permissions=self.state.mode if self.state else None,
             after=hashlib.sha256(self.content).hexdigest(),
             cleanup=self.state is None,
             permissions=self.state.mode if self.state else 0o600,
@@ -121,7 +121,9 @@ class Style(Inputs):
     """Install the optional Git color and alias fragment."""
 
 
-def style_changes() -> list[Edit]:
+def style_changes(
+    io: WorkerThreadIO,
+) -> list[Edit]:
     config = inside_home(Path.home() / ".gitconfig")
     root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     fragment = inside_home(root / "git/setup-system-style.inc")
@@ -142,13 +144,13 @@ def style_changes() -> list[Edit]:
         file.write_bytes(original)
         if (
             str(fragment)
-            not in git_config(file, "--get-all", "include.path", missing=True).splitlines()
+            not in git_config(io, file, "--get-all", "include.path", missing=True).splitlines()
         ):
-            git_config(file, "--add", "include.path", str(fragment))
+            git_config(io, file, "--add", "include.path", str(fragment))
         return [Edit(fragment, before, content), Edit(config, state, file.read_bytes())]
 
 
-def configure(identity: Identity, *, attach: bool = True) -> list[Edit]:
+def configure(io: WorkerThreadIO, identity: Identity, *, attach: bool = True) -> list[Edit]:
     directory = checked_directory(inside_home(identity.directory))
     if not directory.is_dir() or any(ch in str(directory) for ch in "*?[]\\\n\r"):
         raise ValueError("Choose an existing literal directory inside HOME")
@@ -182,42 +184,41 @@ def configure(identity: Identity, *, attach: bool = True) -> list[Edit]:
                 raise ValueError("Git configuration changed during inspection")
             staged.write_bytes(original)
             if path == global_file:
-                existing = git_config(staged, "--get-all", "--", include, missing=True)
+                existing = git_config(io, staged, "--get-all", "--", include, missing=True)
                 if existing and existing != str(fragment):
                     raise ValueError("A different include already manages this directory")
             elif original:
                 allowed = {key.lower() for key in fields} | {"user.signingkey", "gpg.format"}
-                keys = git_config(staged, "--name-only", "--list").splitlines()
+                keys = git_config(io, staged, "--name-only", "--list").splitlines()
                 if any(key.lower() not in allowed for key in keys):
                     raise ValueError("This identity contains additional user settings")
                 if not identity.signing_key:
                     for key in ("user.signingKey", "gpg.format"):
-                        if git_config(staged, "--get-all", key, missing=True):
-                            git_config(staged, "--unset-all", key)
+                        if git_config(io, staged, "--get-all", key, missing=True):
+                            git_config(io, staged, "--unset-all", key)
             for key, value in changes.items():
-                if git_config(staged, "--get-all", "--", key, missing=True) != value:
-                    git_config(staged, "--replace-all", "--", key, value)
-                if git_config(staged, "--get-all", "--", key) != value:
+                if git_config(io, staged, "--get-all", "--", key, missing=True) != value:
+                    git_config(io, staged, "--replace-all", "--", key, value)
+                if git_config(io, staged, "--get-all", "--", key) != value:
                     raise ValueError("Staged Git configuration failed readback")
             edits.append(Edit(path, state, staged.read_bytes()))
     return edits
 
 
-def repository(path: Path) -> Path:
+def repository(io: WorkerThreadIO, path: Path) -> Path:
     path = checked_directory(inside_home(path))
     if not (path / ".git").is_dir() or (path / ".git").is_symlink():
         raise ValueError("Select an ordinary checkout with its own Git directory")
-    rc, top = repo_git(path, "rev-parse", "--show-toplevel")
+    rc, top = repo_git(io, path, "rev-parse", "--show-toplevel")
     if rc or top != str(path):
         raise ValueError("Select the exact checkout root")
     return path
 
 
-def repo_git(repo: Path, *args: str) -> tuple[int, str]:
-    response = run_command(
+def repo_git(io: WorkerThreadIO, repo: Path, *args: str) -> tuple[int, str]:
+    response = io.command(
         ["/usr/bin/git", "-C", str(repo), *args],
         timeout=10,
-        discard_stderr=True,
         check=False,
         stdin=subprocess.DEVNULL,
         max_output_bytes=8192,
@@ -225,12 +226,12 @@ def repo_git(repo: Path, *args: str) -> tuple[int, str]:
     return response.returncode, response.stdout.removesuffix("\n")
 
 
-def author_fields(inputs: UseIdentity) -> dict[str, str]:
+def author_fields(io: WorkerThreadIO, inputs: UseIdentity) -> dict[str, str]:
     root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     path = inside_home(root / "git" / "identities" / f"{inputs.identity}.gitconfig")
     if observe(path) is None:
         raise ValueError("Select an existing identity fragment")
-    names = git_config(path, "--name-only", "--list").splitlines()
+    names = git_config(io, path, "--name-only", "--list").splitlines()
     allowed = {
         "user.name",
         "user.email",
@@ -242,7 +243,7 @@ def author_fields(inputs: UseIdentity) -> dict[str, str]:
     }
     if not set(names) <= allowed:
         raise ValueError("The identity fragment contains unrelated settings")
-    fields = {key: git_config(path, "--get-all", key) for key in names}
+    fields = {key: git_config(io, path, "--get-all", key) for key in names}
     if (
         not fields.get("user.name")
         or not fields.get("user.email")
@@ -254,35 +255,34 @@ def author_fields(inputs: UseIdentity) -> dict[str, str]:
     return fields
 
 
-def prepare(selection: Identity | ImportIdentity | UseIdentity | Style) -> list[Edit]:
-    if isinstance(selection, Style):
-        return style_changes()
-    if isinstance(selection, Identity):
-        return configure(selection)
-    repo = repository(selection.repository)
-    if isinstance(selection, ImportIdentity):
-        fields = {}
-        for key in ("user.name", "user.email", "user.signingKey"):
-            rc, value = repo_git(repo, "config", "--includes", "--get", key)
-            if rc and (rc != 1 or key != "user.signingKey"):
-                raise ValueError("Source repository has no complete author identity")
-            fields[key] = value
-        identity = Identity(
-            identity=selection.identity,
-            directory=repo,
-            name=fields["user.name"],
-            email=fields["user.email"],
-            signing_key=fields["user.signingKey"],
-        )
-        edits = configure(identity, attach=False)
-        if any(e.state and e.state.sha256 != e.resource().after for e in edits):
-            raise ValueError("Choose a new identity name or explicitly edit the existing one")
-        return edits
+def import_identity(io: WorkerThreadIO, selection: ImportIdentity) -> list[Edit]:
+    repo = repository(io, selection.repository)
+    fields = {}
+    for key in ("user.name", "user.email", "user.signingKey"):
+        rc, value = repo_git(io, repo, "config", "--includes", "--get", key)
+        if rc and (rc != 1 or key != "user.signingKey"):
+            raise ValueError("Source repository has no complete author identity")
+        fields[key] = value
+    identity = Identity(
+        identity=selection.identity,
+        directory=repo,
+        name=fields["user.name"],
+        email=fields["user.email"],
+        signing_key=fields["user.signingKey"],
+    )
+    edits = configure(io, identity, attach=False)
+    if any(e.state and e.state.sha256 != e.resource().after for e in edits):
+        raise ValueError("Choose a new identity name or explicitly edit the existing one")
+    return edits
+
+
+def checkout_edits(io: WorkerThreadIO, selection: UseIdentity) -> list[Edit]:
+    repo = repository(io, selection.repository)
     cfg = repo / ".git/config"
     state = observe(cfg)
     if not state or cfg.stat().st_size > 1024 * 1024:
         raise ValueError("Repository configuration unavailable or oversized")
-    if repo_git(repo, "config", "--bool", "--get", "extensions.worktreeConfig")[1] == "true":
+    if repo_git(io, repo, "config", "--bool", "--get", "extensions.worktreeConfig")[1] == "true":
         raise ValueError("Per-worktree identities need a separate reviewed operation")
     with tempfile.TemporaryDirectory(prefix="setup-git-repository-") as temp:
         staged = Path(temp) / "config"
@@ -290,17 +290,17 @@ def prepare(selection: Identity | ImportIdentity | UseIdentity | Style) -> list[
         if hashlib.sha256(original).hexdigest() != state.sha256:
             raise ValueError("Repository configuration changed")
         staged.write_bytes(original)
-        for key, value in author_fields(selection).items():
-            if git_config(staged, "--get-all", "--", key, missing=True) != value:
-                git_config(staged, "--replace-all", "--", key, value)
+        for key, value in author_fields(io, selection).items():
+            if git_config(io, staged, "--get-all", "--", key, missing=True) != value:
+                git_config(io, staged, "--replace-all", "--", key, value)
         return [Edit(cfg, state, staged.read_bytes())]
 
 
-def verified_identity(selection: UseIdentity) -> bool:
-    repo = repository(selection.repository)
+def verified_identity(io: WorkerThreadIO, selection: UseIdentity) -> bool:
+    repo = repository(io, selection.repository)
     return all(
-        repo_git(repo, "config", "--includes", "--get", key) == (0, value)
-        for key, value in author_fields(selection).items()
+        repo_git(io, repo, "config", "--includes", "--get", key) == (0, value)
+        for key, value in author_fields(io, selection).items()
     )
 
 

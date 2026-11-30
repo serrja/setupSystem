@@ -2,10 +2,9 @@
 
 from enum import StrEnum
 
-from pydantic import ValidationError
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.operations import Receipt, Result
-from setup_system_sdk.schemas.common import Inputs
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.operations import Receipt, Result
 
 
 class OperationPhase(StrEnum):
@@ -61,10 +60,7 @@ class StepEvidence(Inputs):
     def decode(cls, raw: str | None) -> "StepEvidence":
         if not raw:
             return cls()
-        try:
-            return cls.model_validate_json(raw)
-        except ValidationError:
-            return cls(applied=Receipt.model_validate_json(raw))
+        return cls.model_validate_json(raw)
 
     def effect(self, phase: StepPhase) -> bool | None:
         if phase is StepPhase.PREPARED:

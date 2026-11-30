@@ -4,8 +4,7 @@ import tomllib
 from importlib.resources import files
 
 from pydantic import Field, field_validator
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.settings import PluginSettings
+from setup_system_sdk.contracts.common import Inputs
 
 
 class Candidates(Inputs):
@@ -33,9 +32,6 @@ class Candidates(Inputs):
 
 class PurgeCandidates(Candidates):
     """Require absence of package configuration during purge readback."""
-
-
-Settings = PluginSettings
 
 
 def catalog() -> dict[str, object]:

@@ -7,8 +7,9 @@ from pathlib import Path
 import anyio
 from anyio.streams.buffered import BufferedByteReceiveStream
 from pydantic import BaseModel, Field
-from setup_system_sdk.environment import session_environment
-from setup_system_sdk.processes import ProcessSpec, current_processes
+from setup_system_sdk.adapters.posix.environment import session_environment
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.ports.process import ProcessSpec
 
 
 class Effort(BaseModel):
@@ -24,14 +25,13 @@ class Page(BaseModel):
     data: list[Model] = Field(max_length=100)
 
 
-async def models(executable: Path) -> dict[str, list[str]]:
-    service = current_processes()
+async def models(io: WorkerThreadIO, executable: Path) -> dict[str, list[str]]:
+    service = io.processes
     spec = ProcessSpec(
         (str(executable), "app-server", "--listen", "stdio://"),
         cwd=Path("/"),
-        env=session_environment(),
+        env=session_environment(io.processes.session_fields),
         stdin=subprocess.PIPE,
-        discard_stderr=True,
         timeout=service.timeout(10),
         grace=service.grace,
     )
@@ -42,14 +42,16 @@ async def models(executable: Path) -> dict[str, list[str]]:
             data = json.loads(line)
             if data.get("id") == number:
                 if "error" in data:
-                    raise ValueError("Codex capability query unavailable")
+                    failure = data["error"]
+                    message = failure.get("message") if isinstance(failure, dict) else failure
+                    raise ValueError(f"Codex model query failed: {message}")
                 if number == 1:
                     return {}
                 page = Page.model_validate(data["result"])
                 return {m.model: [e.reasoning_effort for e in m.efforts] for m in page.data}
         raise ValueError("Incomplete Codex capability reply")
 
-    async with service.runner.open(spec) as process:
+    async with service.protocol(spec) as process:
         assert process.stdin is not None and process.stdout is not None
         reader = BufferedByteReceiveStream(process.stdout)
         await process.stdin.send(

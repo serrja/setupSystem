@@ -2,11 +2,31 @@
 
 Generated from the plugin's Pydantic settings and action inputs.
 
+## 🧭 Action contracts
+
+| Action ID | Inputs | Step and version | Execution | Verification | File rollback |
+| --- | --- | --- | --- | --- | --- |
+| `install` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `update` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `uninstall` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `check` | `Inputs` | `check/2` | Preview via `ActionServices.plan` | Returned with preview | — |
+| `setup-mode` | `DaemonMode` | `setup-mode/2` | `select` | `verify_selection` | Restore reviewed changes |
+| `create-context` | `Context` | `create-context/2` | `create` | `verify_created` | — |
+| `start-service` | `Inputs` | `start-service/2` | `transition` | `verify_user` | — |
+| `stop-service` | `Inputs` | `stop-service/2` | `transition` | `verify_user` | — |
+| `login` | `SignIn` | `login/2` | `login` | `verify_login` | — |
+| `logout` | `Registry` | `logout/2` | `logout` | `verify_logout` | — |
+| `prune` | `Image` | `prune/2` | `prune` | `verify_pruned` | — |
+| `start-system-service` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `stop-system-service` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `configure` | `Daemon` | `configure/2` | `configure` | `verify_configuration` | Restore reviewed changes |
+| `remove-owned-contexts` | `RemoveContexts` | `remove-owned-contexts/2` | `remove` | `verify_removed` | — |
+
 ## ⚙️ Settings
 
 | Field | Description | Default | Constraints |
 | --- | --- | --- | --- |
-| `mode` | Rootful socket access grants root-equivalent control. Review the mode action to select an Engine. Saving this preference does not start a daemon or grant access. | `"rootless"` | `{"enum": ["rootless", "rootful"]}` |
+| `mode` | Rootful socket access grants root-equivalent control. Review the mode action to select an Engine. Saving this preference does not start a daemon or grant access. | `"rootless"` | `{"$ref": "#/$defs/EngineMode"}` |
 
 ## 🧩 Install
 

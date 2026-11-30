@@ -3,16 +3,17 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
 
 from pydantic import Field, TypeAdapter
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.files.backend import command
-from setup_system_sdk.files.user_storage import inside_home
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.operation import Plan, Result
+from setup_system_foot_terminal import user_terminal
+from setup_system_sdk.adapters.posix.commands import command
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.operations import Plan, Result
+from setup_system_sdk.operations.files.user_storage import inside_home
 
-from setup_plugin_docker.adapters import user_terminal
+from setup_plugin_docker.enums import CredentialState
 
 DOCKER = Path("/usr/bin/docker")
 
@@ -35,10 +36,10 @@ class SignIn(Registry):
     """Read back the credential helper for the server selected at confirmation."""
 
 
-def store(registry: Registry) -> tuple[str, Literal["present", "absent", "manual"]]:
+def store(io: WorkerThreadIO, registry: Registry) -> tuple[str, CredentialState]:
     path = inside_home(Path.home() / ".docker/config.json")
     if not path.exists():
-        return "", "manual"
+        return "", CredentialState.MANUAL
     if path.stat().st_size > 1024 * 1024:
         raise ValueError("Docker client settings exceed the inspection limit")
     # jq returns only the helper identity and a boolean. Secret field values remain in its process.
@@ -49,6 +50,7 @@ def store(registry: Registry) -> tuple[str, Literal["present", "absent", "manual
         '((.auth // .identitytoken // .registrytoken // "") | length > 0)))}'
     )
     rc, data = command(
+        io,
         "/usr/bin/jq",
         "-ce",
         "--arg",
@@ -65,32 +67,40 @@ def store(registry: Registry) -> tuple[str, Literal["present", "absent", "manual
         raise ValueError("Cannot identify the Docker registry credential store")
     location = Location.model_validate_json(data)
     if location.helper not in {"secretservice", "pass"} or location.inline:
-        return "", "manual"
+        return "", CredentialState.MANUAL
     try:
-        rc, stored = command("/usr/bin/docker-credential-" + location.helper, "list", capture=True)
+        rc, stored = command(
+            io,
+            "/usr/bin/docker-credential-" + location.helper,
+            "list",
+            capture=True,
+            accepted=(0, 1),
+        )
     except FileNotFoundError:
-        return "", "manual"
+        return "", CredentialState.MANUAL
     if rc:
-        return "", "manual"
+        return "", CredentialState.MANUAL
     entries = TypeAdapter(dict[str, str]).validate_json(stored)
-    return location.helper, "present" if key in entries else "absent"
+    return location.helper, CredentialState.PRESENT if key in entries else CredentialState.ABSENT
 
 
-def presence(registry: Registry) -> Literal["present", "absent", "manual"]:
-    return store(registry)[1]
+def presence(io: WorkerThreadIO, registry: Registry) -> CredentialState:
+    return store(io, registry)[1]
 
 
 def login_plan(
-    inputs: SignIn, inventory: tuple[str, Literal["present", "absent", "manual"]] | None = None
+    io: WorkerThreadIO,
+    inputs: SignIn,
+    inventory: tuple[str, CredentialState] | None = None,
 ) -> Plan:
-    helper, state = inventory if inventory is not None else store(inputs)
-    if state == "manual":
+    helper, state = inventory if inventory is not None else store(io, inputs)
+    if state == CredentialState.MANUAL:
         return Plan(
             outcome=Outcome.NEEDS_USER_ACTION,
             summary="Configure a working pass or secretservice credential helper for "
             f"{inputs.host} and move any inline credentials to it before signing in.",
         )
-    if state == "present":
+    if state == CredentialState.PRESENT:
         return Plan(
             outcome=Outcome.NO_CHANGES,
             summary="Local registry credential exists. Sign out before choosing another account.",
@@ -104,9 +114,13 @@ def login_plan(
     return Plan(summary=f"Sign into {inputs.host} with Docker using the {helper} credential helper")
 
 
-def login(inputs: SignIn, plan: Plan) -> Result:
-    helper, state = store(inputs)
-    if not helper or state == "manual" or login_plan(inputs, (helper, state)) != plan:
+def login(io: WorkerThreadIO, inputs: SignIn, plan: Plan) -> Result:
+    helper, state = store(io, inputs)
+    if (
+        not helper
+        or state == CredentialState.MANUAL
+        or login_plan(io, inputs, (helper, state)) != plan
+    ):
         return Result(outcome=Outcome.BLOCKED, message="The reviewed credential helper changed")
     # Docker only sees the reviewed store, even if its usual config changes during sign-in.
     with TemporaryDirectory(prefix="setup-system-docker-login-") as directory:
@@ -115,9 +129,9 @@ def login(inputs: SignIn, plan: Plan) -> Result:
         argv = [str(DOCKER), "--config", directory, "login"]
         if inputs.host != "docker.io":
             argv.append(inputs.host)
-        rc = user_terminal.run_native(argv)
-    actual_helper, observed = store(inputs)
-    ok = rc == 0 and actual_helper == helper and observed == "present"
+        rc = user_terminal.run_native(io, argv)
+    actual_helper, observed = store(io, inputs)
+    ok = rc == 0 and actual_helper == helper and observed == CredentialState.PRESENT
     return Result(
         outcome=Outcome.CHANGED if ok else Outcome.NEEDS_USER_ACTION,
         message="Docker authenticated and the selected registry has a stored credential"

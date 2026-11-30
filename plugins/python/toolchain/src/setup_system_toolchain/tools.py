@@ -6,7 +6,6 @@ import hashlib
 import os
 import re
 import shlex
-import subprocess
 import tempfile
 import uuid
 from enum import StrEnum
@@ -14,61 +13,73 @@ from pathlib import Path
 from typing import ClassVar
 
 from platformdirs import user_data_path
-from setup_system_sdk.blocking import run_sync
-from setup_system_sdk.context import PluginContext
-from setup_system_sdk.enums.lifecycle import LifecycleAction
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.enums.resources import ResourceEffect, ResourceOwnership
-from setup_system_sdk.files import retirement_checkpoint as checkpoint
-from setup_system_sdk.files.backend import NativeBackend
-from setup_system_sdk.files.file_publication import move_new, observe
-from setup_system_sdk.files.generations import fingerprint, generation_lock, seal_generation
-from setup_system_sdk.files.managed_files import apply_files
-from setup_system_sdk.files.recorded_tree import record_tree, remove_recorded
-from setup_system_sdk.files.user_storage import (
+from setup_system_sdk.adapters.blocking import run_sync
+from setup_system_sdk.adapters.failure_reporting import failure_report
+from setup_system_sdk.adapters.process_logs import diagnostic_directory, run_logged
+from setup_system_sdk.configuration.settings import PluginSettings
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.enums.resources import (
+    FileResourceKind,
+    ResourceEffect,
+    ResourceOwnership,
+)
+from setup_system_sdk.contracts.operations import Plan, Result
+from setup_system_sdk.contracts.resources import Resource
+from setup_system_sdk.operations.files import retirement_checkpoint as checkpoint
+from setup_system_sdk.operations.files.file_publication import move_new, observe
+from setup_system_sdk.operations.files.generations import (
+    fingerprint,
+    generation_lock,
+    seal_generation,
+)
+from setup_system_sdk.operations.files.managed_files import apply_files
+from setup_system_sdk.operations.files.recorded_tree import record_tree, remove_recorded
+from setup_system_sdk.operations.files.user_storage import (
     checked_directory,
     inside_home,
     private_directory,
     safe_file,
 )
-from setup_system_sdk.plugin import PluginSettings, owned_resources
-from setup_system_sdk.processes import run_command
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.operation import Plan, Resource, Result
+from setup_system_sdk.ports.process import ProcessSpec
+from setup_system_sdk.runtime.context import PluginContext
+from setup_system_sdk.runtime.services import ActionServices
+
+from setup_system_toolchain import creation
+from setup_system_toolchain.creation import CreationPhase
 
 
 class ToolAction(StrEnum):
     REMOVE = "remove-tools"
 
 
-def execute(
-    argv: list[str],
-    stage: Path,
-    *,
-    capture: bool = False,
-    environment: dict[str, str] | None = None,
-) -> str:
-    """Run a reviewed tool command with temporary manager configuration."""
-    result = run_command(
-        argv,
+class ToolResource(StrEnum):
+    GENERATION = "toolchain_generation"
+
+
+async def execute(argv: list[str], stage: Path, context: PluginContext) -> None:
+    """Run uv with this request's process budget and host-owned sanitized logs."""
+    processes = context.processes
+    if processes is None:
+        raise ValueError("Tool resolution requires a process grant")
+    spec = ProcessSpec(
+        tuple(argv),
         cwd=stage,
-        timeout=180,
-        stdin=subprocess.DEVNULL,
-        discard_stderr=True,
-        discard_output=not capture,
-        max_output_bytes=1024 * 1024,
-        check=False,
+        timeout=processes.query_timeout,
+        grace=processes.grace,
         env={
             "HOME": str(stage),
             "TMPDIR": str(stage),
             "PATH": "/usr/bin:/bin",
             "LANG": "C.UTF-8",
-            **(environment or {}),
+            "UV_NO_CONFIG": "1",
+            "UV_NO_PROGRESS": "1",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0",
         },
     )
-    if result.returncode:
-        raise ValueError("The tool manager could not complete the reviewed action")
-    return result.stdout
+    await run_logged(processes.runner, spec, folder=diagnostic_directory(), stage="tool_install")
 
 
 class Removal(Inputs):
@@ -144,24 +155,18 @@ def _remove_wrapper(path: Path, row: Resource) -> None:
         raise
 
 
-class Toolchain(NativeBackend):
+class Toolchain(ActionServices):
     """Keep generations under one plugin and expose fixed tools to the user's editor."""
 
     plugin_id: ClassVar[str]
     binaries: ClassVar[dict[str, str]]
-    action_inputs: ClassVar[dict[StrEnum, type[Inputs]]] = {
-        **dict.fromkeys(
-            (LifecycleAction.INSTALL, LifecycleAction.UPDATE, LifecycleAction.UNINSTALL), Inputs
-        ),
-        LifecycleAction.CHECK: Inputs,
-        LifecycleAction.CONFIGURE: Inputs,
-        ToolAction.REMOVE: Inputs,
-    }
 
-    def lock(self, stage: Path, settings: PluginSettings) -> bytes:
+    async def lock(self, stage: Path, settings: PluginSettings, context: PluginContext) -> bytes:
         raise NotImplementedError
 
-    def install_tools(self, stage: Path, folder: Path, lock: bytes) -> None:
+    async def install_tools(
+        self, stage: Path, folder: Path, lock: bytes, context: PluginContext
+    ) -> None:
         raise NotImplementedError
 
     def storage(self) -> Path:
@@ -172,19 +177,27 @@ class Toolchain(NativeBackend):
 
     def links(self, generation: Path, settings: PluginSettings) -> dict[Path, bytes]:
         links = {}
+        pointer = generation.parent / "active"
         for name, binary in self.tool_binaries(settings).items():
-            executable = shlex.quote(str(generation / binary))
-            body = f'#!/bin/sh\nexport PYTHONDONTWRITEBYTECODE=1\nexec {executable} "$@"\n'
+            body = (
+                "#!/bin/sh\nexport PYTHONDONTWRITEBYTECODE=1\n"
+                f"IFS= read -r generation < {shlex.quote(str(pointer))} || exit 1\n"
+                'case "$generation" in *[!a-f0-9]*|"") exit 1;; esac\n'
+                f'exec {shlex.quote(str(generation.parent))}/"$generation"/'
+                f'{shlex.quote(binary)} "$@"\n'
+            )
             links[inside_home(Path.home() / ".local/bin" / name)] = body.encode()
+        # Switch the generation only after its executable wrappers are available.
+        links[pointer] = (generation.name + "\n").encode()
         return links
 
-    def status(self, settings: PluginSettings) -> Plan:
+    def status(self, settings: PluginSettings, holdings: tuple[Resource, ...]) -> Plan:
         names = self.tool_binaries(settings)
         root = self.storage()
         rows = [
             r
-            for r in owned_resources()
-            if r.kind == "toolchain_generation"
+            for r in holdings
+            if r.kind == ToolResource.GENERATION
             and Path(r.identity).parent == root
             and r.ownership is ResourceOwnership.CREATED
         ]
@@ -209,7 +222,7 @@ class Toolchain(NativeBackend):
     async def inspect(
         self, settings: PluginSettings, context: PluginContext | None = None
     ) -> Result:
-        plan = await run_sync(self.status, settings)
+        plan = await run_sync(self.status, settings, context.holdings if context else ())
         return Result(outcome=plan.outcome, message=plan.summary, resources=plan.resources)
 
     def verify_generation(self, folder: Path, settings: PluginSettings) -> bool:
@@ -220,16 +233,20 @@ class Toolchain(NativeBackend):
             for binary in self.tool_binaries(settings).values()
         )
 
-    def _plan(self, lock: bytes, settings: PluginSettings) -> Plan:
+    def _plan(self, lock: bytes, settings: PluginSettings, holdings: tuple[Resource, ...]) -> Plan:
         digest = hashlib.sha256(lock).hexdigest()
         root = self.storage()
         checked_directory(root)
         folder = root / digest
-        owned = {
-            r.identity: r for r in owned_resources() if r.ownership is ResourceOwnership.CREATED
-        }
+        owned = {r.identity: r for r in holdings if r.ownership is ResourceOwnership.CREATED}
         if checkpoint.pending(folder):
             raise ValueError("Finish the interrupted tool generation retirement")
+        record = creation.load(folder)
+        if record and record.phase not in {CreationPhase.ABORTED, CreationPhase.ACTIVE}:
+            raise ValueError(
+                f"Pending {record.phase} tool generation {digest} for operation "
+                f"{record.operation_id}. Run the toolchain repair command."
+            )
         exists = folder.exists() or folder.is_symlink()
         if exists:
             checked_directory(folder)
@@ -246,7 +263,7 @@ class Toolchain(NativeBackend):
         changed = not exists
         resources = [
             Resource(
-                kind="toolchain_generation",
+                kind=ToolResource.GENERATION,
                 identity=str(folder),
                 before=digest if exists else None,
                 after=digest,
@@ -266,10 +283,11 @@ class Toolchain(NativeBackend):
             changed |= not old or old.sha256 != after
             resources.append(
                 Resource(
-                    kind="file",
+                    kind=FileResourceKind.FILE,
                     identity=str(path),
                     ownership=ResourceOwnership.CREATED,
                     before=old.sha256 if old else None,
+                    before_permissions=old.mode if old else None,
                     after=after,
                     permissions=0o755 if path.parent.name == "bin" else 0o600,
                     cleanup=True,
@@ -282,12 +300,12 @@ class Toolchain(NativeBackend):
             outcome=Outcome.READY if changed else Outcome.NO_CHANGES,
         )
 
-    def remove_plan(self) -> Plan:
+    def remove_plan(self, holdings: tuple[Resource, ...]) -> Plan:
         root = self.storage()
         allowed = {inside_home(Path.home() / ".local/bin" / name) for name in self.binaries}
-        allowed.add(root / "modules.txt")
+        allowed.update((root / "modules.txt", root / "active"))
         rows = []
-        for item in owned_resources():
+        for item in holdings:
             if (
                 item.ownership is not ResourceOwnership.CREATED
                 or not item.cleanup
@@ -296,12 +314,12 @@ class Toolchain(NativeBackend):
                 continue
             path = (
                 inside_home(Path(item.identity))
-                if item.kind in {"file", "toolchain_generation"}
+                if item.kind in {FileResourceKind.FILE, ToolResource.GENERATION}
                 else None
             )
             if path is None:
                 continue
-            if item.kind == "file":
+            if item.kind == FileResourceKind.FILE:
                 if path not in allowed:
                     continue
                 state = observe(path)
@@ -320,7 +338,7 @@ class Toolchain(NativeBackend):
                     update={"effect": ResourceEffect.REMOVE, "before": item.after, "after": None}
                 )
             )
-        rows.sort(key=lambda r: (r.kind != "file", r.identity))
+        rows.sort(key=lambda r: (r.kind != FileResourceKind.FILE, r.identity))
         return Plan(
             summary="Remove the listed command files and unchanged private tool generations",
             warnings=["Close tools using these generations before removal."],
@@ -328,128 +346,206 @@ class Toolchain(NativeBackend):
             outcome=Outcome.READY if rows else Outcome.NO_CHANGES,
         )
 
-    def remove(self, plan: Plan) -> Result:
-        if self.remove_plan() != plan:
+    def remove(self, plan: Plan, holdings: tuple[Resource, ...]) -> Result:
+        if self.remove_plan(holdings) != plan:
             raise ValueError("Owned tool state changed before cleanup")
         done: list[Resource] = []
         try:
             for row in plan.resources:
                 path = Path(row.identity)
-                if row.kind == "file":
+                if row.kind == FileResourceKind.FILE:
                     _remove_wrapper(path, row)
                 else:
                     _remove_generation(path, row.before)
                 done.append(row.model_copy(update={"verified": True}))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
             return Result(
+                failure=failure_report(error, stage="tool_remove"),
                 outcome=Outcome.PARTIAL,
                 message="Inspect changed tool resources before resuming",
                 resources=done,
             )
         return Result(outcome=Outcome.CHANGED, message="Owned tools removed", resources=done)
 
-    def prepare(self, action_id: str, settings: PluginSettings, inputs: Inputs) -> Plan:
-        if action_id == LifecycleAction.CHECK:
-            return self.status(settings)
-        if action_id == ToolAction.REMOVE:
-            return self.remove_plan()
-        if action_id != LifecycleAction.CONFIGURE:
-            return super().prepare(action_id, settings, inputs)
-        with tempfile.TemporaryDirectory() as stage:
-            return self._plan(self.lock(Path(stage), settings), settings)
+    async def plan_status(
+        self,
+        action_id: str,
+        settings: PluginSettings,
+        inputs: Inputs,
+        context: PluginContext | None = None,
+    ) -> Plan:
+        return await run_sync(self.status, settings, self.holdings)
 
-    def mutate(
-        self, action_id: str, settings: PluginSettings, inputs: Inputs, plan: Plan
+    async def plan_removal(
+        self,
+        action_id: str,
+        settings: PluginSettings,
+        inputs: Inputs,
+        context: PluginContext | None = None,
+    ) -> Plan:
+        return await run_sync(self.remove_plan, self.holdings)
+
+    async def plan_generation(
+        self,
+        action_id: str,
+        settings: PluginSettings,
+        inputs: Inputs,
+        context: PluginContext | None = None,
+    ) -> Plan:
+        if context is None:
+            raise ValueError("Tool generation planning requires a worker context")
+        with tempfile.TemporaryDirectory() as stage:
+            lock = await self.lock(Path(stage), settings, context)
+            return await run_sync(self._plan, lock, settings, context.holdings)
+
+    async def execute_removal(
+        self,
+        action_id: str,
+        settings: PluginSettings,
+        inputs: Inputs,
+        plan: Plan,
+        context: PluginContext,
     ) -> Result:
-        if action_id == ToolAction.REMOVE:
-            return self.remove(plan)
-        if action_id != LifecycleAction.CONFIGURE:
-            raise ValueError("Unknown toolchain mutation")
+        return await run_sync(self.remove, plan, context.holdings)
+
+    async def build_generation(
+        self,
+        action_id: str,
+        settings: PluginSettings,
+        inputs: Inputs,
+        plan: Plan,
+        context: PluginContext,
+    ) -> Result:
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary)
-            lock = self.lock(stage, settings)
-            if self._plan(lock, settings) != plan:
-                return Result(
-                    outcome=Outcome.BLOCKED, message="Tool release or command path changed"
+            lock = await self.lock(stage, settings, context)
+            folder = self.storage() / hashlib.sha256(lock).hexdigest()
+            with private_directory(folder.parent), checkpoint.allow_creation(folder):
+                if await run_sync(self._plan, lock, settings, context.holdings) != plan:
+                    raise ValueError("The reviewed tool release or command paths changed")
+                record = None
+                if not folder.exists():
+                    record = creation.begin(folder, context.operation_id, context.executor)
+                    try:
+                        await self.install_tools(stage, folder, lock, context)
+                        if not await run_sync(self.verify_generation, folder, settings):
+                            raise ValueError("Tool executable readback failed")
+                        await run_sync(seal_generation, folder)
+                        record = creation.transition(folder, record, CreationPhase.SEALED)
+                    except BaseException:
+                        creation.preserve_unpublished(folder, record)
+                        raise
+                desired = self.links(folder, settings)
+                links = {r.identity: r for r in plan.resources if r.kind == FileResourceKind.FILE}
+                old = {p: observe(p) for p in desired}
+                if set(links) != {str(p) for p in desired} or any(
+                    (prior.sha256 if prior else None, prior.mode if prior else None)
+                    != (links[str(p)].before, links[str(p)].before_permissions)
+                    for p, prior in old.items()
+                ):
+                    if record:
+                        creation.preserve_unpublished(folder, record)
+                    raise ValueError("A command or active pointer changed before publication")
+                if record:
+                    record = creation.transition(folder, record, CreationPhase.PUBLISHING)
+                await run_sync(
+                    apply_files,
+                    desired,
+                    expected=old,
+                    modes={
+                        Path(r.identity): r.permissions
+                        for r in links.values()
+                        if r.permissions is not None
+                    },
                 )
-            first, *links = plan.resources
-            folder = Path(first.identity)
-            if first.before is None:
-                with private_directory(folder.parent) as directory:
-                    with checkpoint.allow_creation(folder):
-                        os.mkdir(folder.name, mode=0o700, dir_fd=directory)
-                try:
-                    self.install_tools(stage, folder, lock)
-                    if not self.verify_generation(folder, settings):
-                        raise ValueError("One or more tools failed executable readback")
-                    seal_generation(folder)
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    return Result(
-                        outcome=Outcome.PARTIAL, message="Inspect the staged tool generation"
-                    )
-            desired = self.links(folder, settings)
-            old = {p: observe(p) for p in desired}
-            if any(
-                (prior.sha256 if prior else None) != row.before
-                for prior, row in zip(old.values(), links, strict=True)
-            ):
+                if record:
+                    creation.transition(folder, record, CreationPhase.ACTIVE)
                 return Result(
-                    outcome=Outcome.PARTIAL, message="A command path changed during installation"
+                    outcome=Outcome.CHANGED,
+                    message="Tool generation published",
+                    resources=plan.resources,
                 )
-            receipt = apply_files(
-                desired,
-                expected=old,
-                modes={
-                    Path(r.identity): r.permissions
-                    for r in links
-                    if r.before is None and r.permissions is not None
-                },
-            )
-            return Result(
-                outcome=Outcome.CHANGED,
-                message="Tool generation published",
-                resources=plan.resources,
-                recovery_id=receipt.name,
-            )
 
-    async def verify(
+    async def observe_removal(
         self,
         plan: Plan,
         settings: PluginSettings,
         inputs: Inputs,
         context: PluginContext | None = None,
     ) -> Result:
-        if plan.resources and all(
-            r.effect is ResourceEffect.REMOVE and r.kind in {"file", "toolchain_generation"}
-            for r in plan.resources
+        if any(
+            row.effect is not ResourceEffect.REMOVE
+            or row.kind not in {FileResourceKind.FILE, ToolResource.GENERATION}
+            for row in plan.resources
         ):
-            good = await run_sync(
-                lambda: all(
-                    not os.path.lexists(r.identity)
-                    and not (
-                        r.kind == "toolchain_generation" and checkpoint.pending(Path(r.identity))
-                    )
-                    for r in plan.resources
-                )
+            raise ValueError("Unexpected resource in tool generation removal")
+        good = await run_sync(
+            lambda: all(
+                not os.path.lexists(r.identity)
+                and not (r.kind == ToolResource.GENERATION and checkpoint.pending(Path(r.identity)))
+                for r in plan.resources
             )
-            return Result.observed(
-                outcome=Outcome.COMPLETE if good else Outcome.PARTIAL,
-                message="Removal readback complete" if good else "A target still exists",
-                resources=plan.resources,
-            )
-        if not plan.resources or plan.resources[0].kind != "toolchain_generation":
-            return await super().verify(plan, settings, inputs, context)
+        )
+        return Result.observed(
+            outcome=Outcome.COMPLETE if good else Outcome.PARTIAL,
+            message="Removal readback complete" if good else "A target still exists",
+            resources=plan.resources,
+        )
+
+    async def observe_generation(
+        self,
+        plan: Plan,
+        settings: PluginSettings,
+        inputs: Inputs,
+        context: PluginContext | None = None,
+    ) -> Result:
+        if context is None:
+            raise ValueError("Tool generation readback requires a worker context")
+        generations = [r for r in plan.resources if r.kind == ToolResource.GENERATION]
+        if len(generations) != 1:
+            raise ValueError("Tool configuration requires one approved generation")
+        generation = generations[0]
+        folder = Path(generation.identity)
+        links = [r for r in plan.resources if r.kind == FileResourceKind.FILE]
 
         def matches() -> bool:
-            first, *links = plan.resources
-            if not self.verify_generation(Path(first.identity), settings):
+            if (
+                not self.verify_generation(folder, settings)
+                or _checked_generation(folder, generation.after) is not None
+            ):
                 return False
-            for row in links:
-                current = observe(Path(row.identity))
-                if not current or current.sha256 != row.after or current.mode != row.permissions:
-                    return False
-            return True
+            return all(
+                (current := observe(Path(row.identity))) is not None
+                and (current.sha256, current.mode) == (row.after, row.permissions)
+                for row in links
+            )
 
+        def unpublished() -> bool:
+            record = creation.load(folder)
+            return bool(
+                record
+                and record.operation_id == context.operation_id
+                and record.executor == context.executor
+                and record.phase is CreationPhase.ABORTED
+                and generation.before is None
+                and not os.path.lexists(folder)
+                and all(
+                    (
+                        (state.sha256, state.mode)
+                        if (state := observe(Path(row.identity)))
+                        else (None, None)
+                    )
+                    == (row.before, row.before_permissions)
+                    for row in links
+                )
+            )
+
+        if await run_sync(unpublished):
+            return Result(
+                outcome=Outcome.NOT_APPLIED,
+                message="No public tool paths changed. Review and retry the retained operation.",
+                resources=plan.resources,
+            )
         good = await run_sync(matches)
         return Result.observed(
             outcome=Outcome.COMPLETE if good else Outcome.PARTIAL,

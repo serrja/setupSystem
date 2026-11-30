@@ -1,11 +1,10 @@
 """Derive a small closed UI vocabulary from existing validated manifest declarations."""
 
 from enum import StrEnum
-from pathlib import Path
 
 from pydantic import BaseModel, Field, JsonValue
-from setup_system_sdk.manifests import Manifest
-from setup_system_sdk.schemas.common import ActionId
+from setup_system_sdk.contracts.common import ActionId
+from setup_system_sdk.contracts.manifests import Manifest
 
 
 class Feature(StrEnum):
@@ -28,7 +27,7 @@ class PluginViewState(BaseModel):
     actions: dict[ActionId, FeatureAvailability] = Field(default_factory=dict)
 
 
-def declared_features(manifest: Manifest, resources: Path | None = None) -> PluginViewState:
+def declared_features(manifest: Manifest, installed: bool) -> PluginViewState:
     properties = manifest.settings_schema.get("properties", {})
     fields = properties if isinstance(properties, dict) else {}
 
@@ -44,7 +43,7 @@ def declared_features(manifest: Manifest, resources: Path | None = None) -> Plug
         Feature.SAVE_SETTINGS: writable,
         Feature.ACTIONS: any(action.page == "actions" for action in manifest.actions),
         Feature.ACCOUNTS: any(action.page == "accounts" for action in manifest.actions),
-        Feature.HELP: bool(resources and (resources / "help.md").is_file()),
+        Feature.HELP: installed,
         Feature.PROVIDER_STATUS: bool(manifest.provides),
     }
     return PluginViewState(

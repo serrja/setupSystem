@@ -9,21 +9,63 @@ from pathlib import Path
 from typing import Annotated
 
 import typer
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 from setup_system_sdk import PLUGIN_GROUP
-from setup_system_sdk.enums.ui import StorageScope
-from setup_system_sdk.plugin import Backend
-from setup_system_sdk.schemas.common import Values
-from setup_system_sdk.schemas.forms import form_schema
-from setup_system_sdk.schemas.manifest import Manifest
+from setup_system_sdk.contracts.common import Values
+from setup_system_sdk.contracts.enums.operation import ActionMode
+from setup_system_sdk.contracts.manifests import Manifest
+from setup_system_sdk.runtime.registry import PluginDefinition
 
 
-def reference(manifest: Manifest) -> str:
+def reference(manifest: Manifest, definition: PluginDefinition) -> str:
     lines = [
         "# ⚙️ " + manifest.name + " settings reference",
         "",
         "Generated from the plugin's Pydantic settings and action inputs.",
         "",
     ]
+    if manifest.actions:
+        lines.extend(
+            [
+                "## 🧭 Action contracts",
+                "",
+                "| Action ID | Inputs | Step and version | Execution | "
+                "Verification | File rollback |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+        )
+        for action in manifest.actions:
+            binding = definition.registry[action.id]
+            if action.mode in {ActionMode.READ_ONLY, ActionMode.MANUAL}:
+                execution = f"Preview via `{binding.planner.__qualname__}`"
+                observation = "Returned with preview"
+            elif action.delegate:
+                execution = f"Capability `{action.delegate}`"
+                observation = "Selected provider readback"
+            else:
+                execution = (
+                    f"`{binding.executor.__qualname__}`"
+                    if binding.executor
+                    else "Protected native executor"
+                )
+                observation = f"`{(binding.step_readback or binding.observe).__qualname__}`"
+            rollback = "Restore reviewed changes" if action.supports_rollback else "—"
+            lines.append(
+                f"| `{action.id}` | `{binding.schema.__name__}` | "
+                f"`{action.step_key}/{action.contract_version}` | "
+                f"{execution} | {observation} | {rollback} |"
+            )
+        lines.append("")
+    if manifest.provides:
+        lines.extend(["## 🔌 Provided capabilities", ""])
+        for capability in manifest.provides:
+            provider = definition.capabilities[capability.id].handler
+            lines.append(
+                f"- `{capability.id}/{capability.version}` uses `{type(provider).__name__}` "
+                f"and validates `{provider.request_model.__name__}`."
+            )
+        lines.append("")
     for name, schema in [
         ("Settings", manifest.settings_schema),
         *((action.label, manifest.input_schemas[action.id]) for action in manifest.actions),
@@ -94,36 +136,26 @@ def update(project: Path, write: bool) -> list[Path]:
     imported = importlib.util.module_from_spec(spec)
     sys.modules[package] = imported
     spec.loader.exec_module(imported)
-    strategy = getattr(importlib.import_module(module), name)
-    if not isinstance(strategy, type) or not issubclass(strategy, Backend):
-        raise ValueError("Invalid backend")
-    backend = strategy()
+    factory = getattr(importlib.import_module(module), name)
+    strategy = factory()
+    if not isinstance(strategy, PluginDefinition):
+        raise ValueError("The entry point must provide a PluginDefinition")
     path = folder / "manifest.json"
+    requirements = [Requirement(dep) for dep in metadata["dependencies"]]
+    (sdk,) = [dep for dep in requirements if canonicalize_name(dep.name) == "setup-system-sdk"]
     data: Values = package_metadata["tool"]["setup-system"]["manifest"].copy()
+    data.update(strategy.contract())
     data.update(
-        provides=[
-            {
-                "id": key,
-                "version": backend.contract_versions.get(key, "1"),
-                "request_schema": provider.request_model.model_json_schema(),
-            }
-            for key, provider in backend.providers.items()
-        ],
         id=plugin,
         entry_point=entry,
+        revision=2,
+        sdk=str(sdk.specifier),
         version=metadata["version"],
-        environment_fields=dict(backend.settings_model.environment_fields),
-        settings_version=backend.settings_model.schema_version,
-        settings_schema=form_schema(backend.settings_model, StorageScope.SETTINGS),
-        input_schemas={
-            key: form_schema(command.schema, StorageScope.ACTION)
-            for key, command in backend.commands().items()
-        },
     )
     manifest = Manifest.model_validate(data)
     files = {
         path: json.dumps(manifest.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n",
-        folder / "settings_reference.md": reference(manifest),
+        folder / "settings_reference.md": reference(manifest, strategy),
     }
     changed = []
     for file, content in files.items():

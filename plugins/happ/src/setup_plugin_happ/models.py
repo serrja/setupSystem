@@ -4,8 +4,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import Field, IPvAnyAddress, IPvAnyNetwork, field_validator, model_validator
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.settings import PluginSettings
+from setup_system_sdk.contracts.common import Inputs
 
 Domain = Annotated[
     str,
@@ -131,6 +130,3 @@ class PublicRoute(Inputs):
     direct_ip: list[str] = Field(default_factory=list, alias="DirectIp", max_length=256)
     proxy_ip: list[str] = Field(default_factory=list, alias="ProxyIp", max_length=256)
     block_ip: list[str] = Field(default_factory=list, alias="BlockIp", max_length=256)
-
-
-Settings = PluginSettings

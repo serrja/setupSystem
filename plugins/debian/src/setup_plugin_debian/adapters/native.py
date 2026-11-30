@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import re
-import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, Protocol
 
 from pydantic import JsonValue, TypeAdapter
-from setup_system_sdk.plugin import PluginSettings
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.operation import Plan, Result
+from setup_system_sdk.adapters.posix.system_paths import protected
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.configuration.settings import PluginSettings
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.native_execution import TrustedExecution
+from setup_system_sdk.contracts.operations import Plan, Result
 
 from setup_plugin_debian.adapters.layout import (
     INSTALLED,
@@ -42,7 +46,11 @@ def public_parameters(extra: dict[str, JsonValue]) -> str:
 
 
 def run_native_play(
-    plugin_id: str, playbook: str, extra: dict[str, JsonValue], method: Literal["su", "sudo"]
+    io: WorkerThreadIO,
+    plugin_id: str,
+    playbook: str,
+    extra: dict[str, JsonValue],
+    method: Literal["su", "sudo"],
 ) -> None:
     """Authenticate in the caller's PTY and isolate the public Ansible environment."""
     if os.geteuid() == 0 or not os.isatty(0):
@@ -51,17 +59,28 @@ def run_native_play(
         playbook not in {"@apt", "@cleanup"} and not re.fullmatch(r"[a-z][a-z0-9_]*\.yml", playbook)
     ):
         raise ValueError("Invalid protected plugin playbook identity.")
-    expected = (
-        f"plugins/{plugin_id}/setup_plugin_{plugin_id.replace('-', '_')}/resources/{playbook}"
-    )
-    if playbook == "@apt":
-        expected = "apt.yml"
-    if playbook == "@cleanup":
-        expected = "cleanup.yml"
-    source = INSTALLED / expected
-    require_installed_resource(source, expected)
+    owner = "debian" if playbook in {"@apt", "@cleanup"} else plugin_id
+    recipe = {"@apt": "apt.yml", "@cleanup": "cleanup.yml"}.get(playbook, playbook)
+    descriptor = Path("/etc/setup-system/executors") / (owner + ".json")
+    protected(descriptor, directory=False)
+    record = TrustedExecution.model_validate_json(descriptor.read_bytes())
+    manifest = record.manifest_path
+    if (
+        record.plugin_id != owner
+        or manifest not in record.resources
+        or not manifest.is_relative_to(INSTALLED / "plugins" / owner)
+    ):
+        raise ValueError("Native recipe manifest differs from its installed descriptor")
+    protected(manifest, directory=False)
+    source = manifest.parent / "resources" / recipe
+    expected = record.resources.get(source)
+    if expected is None:
+        raise ValueError(f"Native recipe {recipe} is absent from the installed executor")
+    require_installed_resource(io, source, source.relative_to(INSTALLED).as_posix())
+    if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
+        raise ValueError(f"Native recipe {recipe} differs from the installed executor digest")
     with TemporaryDirectory(prefix="setup-system-ansible-") as stage:
-        subprocess.run(
+        io.command(
             [
                 str(NATIVE_PYTHON),
                 "-I",
@@ -90,5 +109,8 @@ def run_native_play(
                 "ANSIBLE_NOCOLOR": "1",
                 "ANSIBLE_NOCOWS": "1",
             },
+            foreground=True,
+            stdin=0,
+            output_fd=1,
             check=True,
         )

@@ -1,6 +1,14 @@
 """Read-only hardware and boot observations; absence is not a successful GUI test."""
 
+from functools import partial
 from pathlib import Path
+
+from setup_system_debian_platform.system_facts import (
+    EncryptionSnapshot,
+    InspectionPaths,
+    SystemSnapshot,
+)
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
 
 from setup_plugin_debian.adapters.clock import inspect_clock
 from setup_plugin_debian.adapters.encryption import (
@@ -14,23 +22,19 @@ from setup_plugin_debian.adapters.inspection_commands import (
     run_inspection,
     safe_absolute,
 )
-from setup_plugin_debian.adapters.system_facts import (
-    EncryptionSnapshot,
-    InspectionPaths,
-    SystemSnapshot,
-)
 
 
 def inspect_system(
+    io: WorkerThreadIO,
     home: Path,
     *,
-    run: InspectionRunner = run_inspection,
     paths: InspectionPaths | None = None,
     home_flags: DirectoryFlags | None = None,
 ) -> SystemSnapshot:
     """Observe current protection/clock state; UNKNOWN never means unencrypted."""
     if not safe_absolute(str(home)):
         raise ValueError("System inspection requires an absolute HOME without traversal")
+    run: InspectionRunner = partial(run_inspection, io)
     paths = InspectionPaths() if paths is None else paths
     flags = (lambda path: filesystem_flags(path, run=run)) if home_flags is None else home_flags
     return SystemSnapshot(
@@ -42,9 +46,9 @@ def inspect_system(
 
 
 def observations(
-    home: Path, *, sys_root: Path = Path("/sys"), boot: Path = Path("/boot")
+    io: WorkerThreadIO, home: Path, *, sys_root: Path = Path("/sys"), boot: Path = Path("/boot")
 ) -> tuple[str, ...]:
-    facts = inspect_system(home)
+    facts = inspect_system(io, home)
     vendors = {"0x8086": "Intel", "0x1002": "AMD", "0x10de": "NVIDIA", "0x1af4": "Virtio"}
     gpu = set()
     for path in (sys_root / "class/drm").glob("card[0-9]*/device/vendor"):

@@ -11,13 +11,13 @@ import tempfile
 from pathlib import Path
 
 from setup_system_desktop_theme.palette import palette
-from setup_system_sdk.files.file_publication import observe
-from setup_system_sdk.files.managed_files import apply_files, changed_files
-from setup_system_sdk.files.managed_text import managed_block
-from setup_system_sdk.files.receipts import FileState, digest
-from setup_system_sdk.files.templates import render_asset
-from setup_system_sdk.files.user_storage import target_path
-from setup_system_sdk.processes import run_command
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.contracts.file_receipts import FileState, digest
+from setup_system_sdk.operations.files.file_publication import observe
+from setup_system_sdk.operations.files.managed_files import apply_files, changed_files
+from setup_system_sdk.operations.files.managed_text import managed_block
+from setup_system_sdk.operations.files.templates import render_asset
+from setup_system_sdk.operations.files.user_storage import target_path
 
 from setup_plugin_zsh.facts import ShellStatus
 
@@ -122,6 +122,7 @@ def plan_shell(root: Path) -> tuple[ShellStatus, list[tuple[Path, str]]]:
 
 
 def validate_shell(
+    io: WorkerThreadIO,
     root: Path,
     zsh: Path,
     flags: tuple[str, ...] = ("-c", "-ic", "-lic"),
@@ -148,7 +149,7 @@ def validate_shell(
         )
         for path, content in _targets(root, isolated, config_home=home / ".config").items():
             path.write_bytes(content)
-            run_command([str(zsh), "-f", "-n", str(path)], discard_output=True, timeout=10)
+            io.command([str(zsh), "-f", "-n", str(path)], stream_output=True, timeout=10)
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "LC_ALL": "C.UTF-8",
@@ -170,7 +171,7 @@ def validate_shell(
                 if script is None:
                     raise RuntimeError("PTY-backed Zsh startup check requires script")
                 invocation = [script, "-q", "-e", "-c", shlex.join(invocation), "/dev/null"]
-            result = run_command(
+            result = io.command(
                 invocation,
                 cwd=home,
                 env=env,
@@ -203,7 +204,7 @@ def history_directory(status: ShellStatus) -> Path:
 
 
 def apply_shell(
-    root: Path, *, reviewed: dict[Path, FileState | None] | None = None
+    io: WorkerThreadIO, root: Path, *, reviewed: dict[Path, FileState | None] | None = None
 ) -> tuple[Path, list[tuple[Path, str]], ShellStatus]:
     """Preserve the current shell, history and text outside managed startup blocks."""
     status = inspect_shell()
@@ -218,5 +219,5 @@ def apply_shell(
             raise ValueError("Shell configuration changed after confirmation")
         expected = reviewed
     results = [(path, "changed" if path in changes else "unchanged") for path in targets]
-    validate_shell(root, status.zsh)
+    validate_shell(io, root, status.zsh)
     return apply_files(targets, expected=expected, directories=(history_dir,)), results, status

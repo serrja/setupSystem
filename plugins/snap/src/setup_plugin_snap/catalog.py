@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, field_validator
-from setup_system_sdk.schemas.common import Inputs
+from setup_system_sdk.contracts.common import Inputs
 
 SnapName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")]
 StoreID = Annotated[str, Field(pattern=r"^[0-9A-Za-z]{32}$")]

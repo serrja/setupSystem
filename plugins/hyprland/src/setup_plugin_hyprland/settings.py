@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from pydantic import Field
-from setup_system_sdk.plugin import PluginSettings
+from setup_system_sdk.configuration.settings import PluginSettings
 
 
 class Settings(PluginSettings):

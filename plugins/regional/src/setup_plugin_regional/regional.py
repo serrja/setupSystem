@@ -8,14 +8,13 @@ import stat
 import subprocess
 from pathlib import Path
 
-from setup_system_sdk import processes
-from setup_system_sdk.diagnostics import PartialApplyError, error_text
-from setup_system_sdk.files import system_files
-from setup_system_sdk.files.system_paths import protected
-
-from setup_plugin_regional.adapters import xkb
-from setup_plugin_regional.adapters.clock import timezone_file, validate_timezone
-from setup_plugin_regional.adapters.clock_paths import InspectionPaths
+from setup_system_debian_platform import xkb
+from setup_system_debian_platform.clock import timezone_file, validate_timezone
+from setup_system_debian_platform.system_facts import InspectionPaths
+from setup_system_sdk.adapters.diagnostics import PartialApplyError, error_text
+from setup_system_sdk.adapters.posix.system_paths import protected
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.operations.files import system_files
 
 from .models import RegionalKind, RegionalReceipt
 
@@ -26,15 +25,17 @@ LOCALE_GEN = Path("/etc/locale.gen")
 SUPPORTED = Path("/usr/share/i18n/SUPPORTED")
 
 
-def _generated(value: str) -> bool:
+def _generated(io: WorkerThreadIO, value: str) -> bool:
     return (
         value.lower().replace("utf-8", "utf8")
-        in _command(["/usr/bin/locale", "-a"]).lower().splitlines()
+        in _command(io, ["/usr/bin/locale", "-a"]).lower().splitlines()
     )
 
 
-def _generate(value: str, journal: Path, record: RegionalReceipt) -> RegionalReceipt:
-    if _generated(value):
+def _generate(
+    io: WorkerThreadIO, value: str, journal: Path, record: RegionalReceipt
+) -> RegionalReceipt:
+    if _generated(io, value):
         return record
     entry = value + " UTF-8"
     if entry not in SUPPORTED.read_text().splitlines():
@@ -51,8 +52,8 @@ def _generate(value: str, journal: Path, record: RegionalReceipt) -> RegionalRec
             original.rstrip(b"\n") + b"\n" + entry.encode() + b"\n",
             stat.S_IMODE(LOCALE_GEN.stat().st_mode) if LOCALE_GEN.exists() else 0o644,
         )
-    _command(["/usr/sbin/locale-gen", "--keep-existing"])
-    if not _generated(value):
+    _command(io, ["/usr/sbin/locale-gen", "--keep-existing"])
+    if not _generated(io, value):
         raise RuntimeError("Locale generation readback failed")
     return record
 
@@ -90,15 +91,15 @@ def actual(setting: str) -> str | None:
     raise ValueError("Unknown regional setting")
 
 
-def _command(args: list[str]) -> str:
-    return processes.run_command(
+def _command(io: WorkerThreadIO, args: list[str]) -> str:
+    return io.command(
         args,
         timeout=90,
         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C"},
     ).stdout
 
 
-def validate(setting: str, value: str | None) -> str:
+def validate(io: WorkerThreadIO, setting: str, value: str | None) -> str:
     if not isinstance(value, str):
         raise ValueError(f"Select an explicit {setting}")
     if setting == "timezone" and validate_timezone(value) == value:
@@ -108,7 +109,7 @@ def validate(setting: str, value: str | None) -> str:
         xkb.validate_layouts(layouts)
         return value
     if setting == "locale" and re.fullmatch(r"(?:C|[a-z]{2,3}_[A-Z]{2})\.UTF-8", value):
-        if not _generated(value) and (
+        if not _generated(io, value) and (
             not SUPPORTED.is_file() or value + " UTF-8" not in SUPPORTED.read_text().splitlines()
         ):
             raise ValueError(f"Locale {value} is not supported by Debian locale data")
@@ -116,8 +117,10 @@ def validate(setting: str, value: str | None) -> str:
     raise ValueError(f"Unsupported {setting} selection")
 
 
-def apply(setting: RegionalKind, value: str | None, expected: str | None) -> None:
-    desired = validate(setting, value)
+def apply(
+    io: WorkerThreadIO, setting: RegionalKind, value: str | None, expected: str | None
+) -> None:
+    desired = validate(io, setting, value)
     before = actual(setting)
     if equivalent(setting, before, desired):
         return
@@ -151,10 +154,10 @@ def apply(setting: RegionalKind, value: str | None, expected: str | None) -> Non
     system_files.write_system(journal, record.model_dump_json(exclude_none=True).encode())
     try:
         if setting == "timezone":
-            _command(["/usr/bin/timedatectl", "set-timezone", desired])
+            _command(io, ["/usr/bin/timedatectl", "set-timezone", desired])
         elif setting == "locale":
-            record = _generate(desired, journal, record)
-            _command(["/usr/sbin/update-locale", "LANG=" + desired])
+            record = _generate(io, desired, journal, record)
+            _command(io, ["/usr/sbin/update-locale", "LANG=" + desired])
         else:
             text = original.decode()
             matches = re.findall(r"(?m)^\s*XKBLAYOUT\s*=.*$", text)
@@ -169,7 +172,7 @@ def apply(setting: RegionalKind, value: str | None, expected: str | None) -> Non
                 text = text.rstrip("\n") + "\n" + replacement + "\n"
             mode = stat.S_IMODE(KEYBOARD.stat().st_mode) if KEYBOARD.exists() else 0o644
             system_files.write_system(KEYBOARD, text.encode(), mode)
-            _command(["/usr/bin/setupcon", "--keyboard-only", "--save-only"])
+            _command(io, ["/usr/bin/setupcon", "--keyboard-only", "--save-only"])
         if not equivalent(setting, actual(setting), desired):
             raise RuntimeError(f"{setting.title()} readback failed")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

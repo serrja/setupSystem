@@ -5,12 +5,11 @@ from typing import Literal, Self
 from uuid import UUID
 
 from pydantic import Field, StrictBool, StrictInt, model_validator
-from setup_system_sdk.enums.lifecycle import LifecycleAction
-from setup_system_sdk.files.contracts import ContractModel
-from setup_system_sdk.files.manifest_types import Digest, FileMode, FrozenMap
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.operation import Plan
-from setup_system_sdk.settings import PluginSettings
+from setup_system_sdk.contracts.base import ContractModel
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.constraints import Digest, FileMode, FrozenMap
+from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
+from setup_system_sdk.contracts.operations import Plan
 
 BootStatus = Literal[
     "prepared",
@@ -65,6 +64,3 @@ class Confirmation(Inputs):
     plan: Plan
     operation: UUID
     step_key: Literal["backup", "config"]
-
-
-Settings = PluginSettings

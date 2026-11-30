@@ -17,8 +17,12 @@ from typing import Annotated
 
 import typer
 from packaging.utils import canonicalize_name, parse_wheel_filename
-from setup_system_sdk.manifests import Manifest
-from setup_system_sdk.native_execution import NativeFactProvider, TrustedExecution
+from setup_system_sdk.contracts.manifests import Manifest
+from setup_system_sdk.contracts.native_execution import (
+    NativeFactProvider,
+    NativeImplementation,
+    TrustedExecution,
+)
 
 PACKAGE = Path(__file__).resolve().parent
 RESOURCES = PACKAGE.parent / "src/setup_plugin_debian/resources"
@@ -98,7 +102,10 @@ def stage(
     facts: dict[str, NativeFactProvider] = {}
     executor_records = base / "etc/setup-system/executors"
     executor_records.mkdir(parents=True)
-    grants = tomllib.loads((PACKAGE / "executors.toml").read_text())["handlers"]
+    policy = tomllib.loads((PACKAGE / "executors.toml").read_text())
+    grants = policy["handlers"]
+    catalog_records = runtime / "package_catalogs"
+    catalog_records.mkdir()
     for release in releases:
         raw = release.read_bytes()
         variants = json.loads(raw)["releases"]
@@ -151,9 +158,24 @@ def stage(
                 if cap.id in {"system.platform", "system.packages"}
             }
         (catalog / (manifest.id + ".json")).write_bytes(raw)
+        resource = plugin_root / package / "resources/apt.json"
+        if resource.is_file():
+            (catalog_records / (manifest.id + ".json")).write_text(
+                json.dumps(
+                    {
+                        "plugin_id": manifest.id,
+                        "version": manifest.version,
+                        "release_digest": hashlib.sha256(raw).hexdigest(),
+                        "relative": resource.relative_to(runtime).as_posix(),
+                        "sha256": sha(resource),
+                    },
+                    sort_keys=True,
+                )
+            )
         handlers = grants.get(manifest.id, ())
         if handlers:
-            expected = "setup_plugin_" + manifest.id.replace("-", "_")
+            binding = policy["implementation"][manifest.id]
+            expected = binding["package"]
             if (
                 dist != canonicalize_name("setup-system-plugin-" + manifest.id)
                 or package != expected
@@ -184,6 +206,15 @@ def stage(
                 plugin_id=manifest.id,
                 version=manifest.version,
                 release_digest=digest,
+                manifest_path=Path("/")
+                / (plugin_root / package / "manifest.json").relative_to(base),
+                definition=manifest.entry_point,
+                implementation=NativeImplementation(
+                    entry_point=binding["entry_point"], interface=binding["interface"]
+                )
+                if "entry_point" in binding
+                else None,
+                fact_providers={},
                 allowed_handlers=frozenset(handlers),
                 launcher=Path("/") / launcher.relative_to(base),
                 launcher_sha256=sha(launcher),
