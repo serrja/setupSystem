@@ -180,12 +180,11 @@ jobs:
         run: |
           set -euo pipefail
           unset GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_RUNTIME_TOKEN
-          uv export --locked --no-dev --no-emit-workspace --output-file "$RUNNER_TEMP/installed-requirements.txt"
+          uv export --locked --no-dev --package setup-system --no-emit-workspace --output-file "$RUNNER_TEMP/installed-requirements.txt"
           uv venv --python 3.14.7 "$RUNNER_TEMP/h02-installed"
           uv pip sync --require-hashes --python "$RUNNER_TEMP/h02-installed/bin/python" "$RUNNER_TEMP/installed-requirements.txt"
-          uv build --package setup-system-desktop-theme --wheel --out-dir "$RUNNER_TEMP/sdk-dist"
           uv build --package setup-system-sdk --wheel --out-dir "$RUNNER_TEMP/sdk-dist"
-          uv pip install --no-deps --no-index --python "$RUNNER_TEMP/h02-installed/bin/python" "$RUNNER_TEMP/sdk-dist/"*.whl
+          uv pip install --no-deps --no-index --python "$RUNNER_TEMP/h02-installed/bin/python" "$RUNNER_TEMP/sdk-dist/"setup_system_sdk-*.whl
           uv pip install --no-deps --no-index --python "$RUNNER_TEMP/h02-installed/bin/python" "$RUNNER_TEMP/h02-dist/"*.whl
           mkdir "$RUNNER_TEMP/h02-smoke"
           cp "$RUNNER_TEMP/h02-source/pyproject.toml" "$RUNNER_TEMP/h02-smoke/pyproject.toml"
