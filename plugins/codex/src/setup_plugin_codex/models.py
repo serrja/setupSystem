@@ -4,8 +4,8 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import AnyHttpUrl, Field, field_validator
-from setup_system_sdk.plugin import PluginSettings
-from setup_system_sdk.schemas.common import Inputs
+from setup_system_sdk.configuration.settings import PluginSettings
+from setup_system_sdk.contracts.common import Inputs
 
 
 class Settings(PluginSettings):

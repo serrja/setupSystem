@@ -17,11 +17,13 @@ import httpx
 import typer
 from packaging.markers import Environment, default_environment
 from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 from packaging.tags import Tag, sys_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
-from setup_system_sdk.downloads import DownloadClient, DownloadPolicy
-from setup_system_sdk.manifests import Manifest
+from setup_system_sdk.adapters.downloads import DownloadClient
+from setup_system_sdk.contracts.manifests import Manifest
+from setup_system_sdk.ports.download import DownloadPolicy
 
 
 def digest(path: Path) -> str:
@@ -94,17 +96,21 @@ async def locked_closure(
             with zipfile.ZipFile(path) as dist:
                 (metadata,) = [f for f in dist.namelist() if f.endswith(".dist-info/METADATA")]
                 headers = BytesParser().parsebytes(dist.read(metadata), headersonly=True)
+            markers = environment or default_environment()
+            if markers["python_full_version"] not in SpecifierSet(
+                headers.get("Requires-Python", "")
+            ):
+                raise ValueError(f"{path.name} requires Python {headers['Requires-Python']}")
+            provided = {canonicalize_name(e) for e in headers.get_all("Provides-Extra", [])}
+            missing = extras - {""} - provided
+            if missing:
+                raise ValueError(f"{name} does not provide extras {', '.join(sorted(missing))}")
             for value in headers.get_all("Requires-Dist", []):
                 dep = Requirement(value)
                 if dep.marker:
                     applies = False
                     for extra in extras | {""}:
-                        marker_environment = {
-                            key: str(value)
-                            for key, value in (
-                                environment if environment is not None else default_environment()
-                            ).items()
-                        }
+                        marker_environment = {key: str(value) for key, value in (markers).items()}
                         marker_environment["extra"] = extra
                         if dep.marker.evaluate(marker_environment):
                             applies = True
@@ -118,7 +124,7 @@ async def locked_closure(
                     or projects[dependency]["version"] not in dep.specifier
                 ):
                     raise ValueError(f"Incompatible or unpinned dependency {dep.name}")
-                pending.append((dependency, frozenset(dep.extras)))
+                pending.append((dependency, frozenset(map(canonicalize_name, dep.extras))))
     return [{"name": path.name, "sha256": expected} for path, expected in reviewed.values()]
 
 

@@ -13,7 +13,9 @@ PR_SET_PDEATHSIG = 1
 PR_SET_CHILD_SUBREAPER = 36
 
 
-def supervise(command: list[str], grace: float, descriptor: int, host_pid: int) -> int:
+def supervise(
+    command: list[str], grace: float, descriptor: int, protocol: int, host_pid: int
+) -> int:
     libc = ctypes.CDLL(None, use_errno=True)
     # Adopt worker orphans, including PTY clients, before waitpid can report ECHILD.
     if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
@@ -33,7 +35,10 @@ def supervise(command: list[str], grace: float, descriptor: int, host_pid: int) 
         if os.getppid() != host_pid:
             return 1
 
-    worker = subprocess.Popen(command, pass_fds=(descriptor,) if descriptor >= 0 else ())
+    worker = subprocess.Popen(
+        command, pass_fds=(protocol, descriptor) if descriptor >= 0 else (protocol,)
+    )
+    os.close(protocol)
     if descriptor >= 0:
         os.close(descriptor)
     os.close(0)
@@ -74,11 +79,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("grace", type=float)
     parser.add_argument("descriptor", type=int)
+    parser.add_argument("protocol", type=int)
     parser.add_argument("host_pid", type=int)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     arguments = parser.parse_args()
     if not arguments.command:
         parser.error("worker command is required")
     raise SystemExit(
-        supervise(arguments.command, arguments.grace, arguments.descriptor, arguments.host_pid)
+        supervise(
+            arguments.command,
+            arguments.grace,
+            arguments.descriptor,
+            arguments.protocol,
+            arguments.host_pid,
+        )
     )

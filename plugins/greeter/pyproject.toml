@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "setup-system-plugin-greeter"
-version = "2.0.0"
+version = "3.0.0"
 requires-python = ">=3.12"
 description = "Graphical login and recovery"
 license = "MIT"
-dependencies = ["setup-system-desktop-theme>=1,<2", "setup-system-sdk>=3,<4"]
+dependencies = ["setup-system-debian-platform>=1,<2", "setup-system-desktop-theme>=1,<2", "setup-system-sdk>=4,<5"]
 
 [project.entry-points."setup_system.plugins"]
-greeter = "setup_plugin_greeter.plugin:Plugin"
+greeter = "setup_plugin_greeter.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_plugin_greeter"]
@@ -22,56 +22,7 @@ exclude = ["/theme"]
 [tool.setup-system.manifest]
 name = "Greeter"
 author = "serrja"
-category = "desktop"
-kind = "system"
-sdk = ">=3,<4"
 source = "https://github.com/serrja/setupSystem"
-permissions = ["root"]
 capabilities = ["login-manager"]
 dependencies = ["hyprland"]
 pages = []
-
-[[tool.setup-system.manifest.actions]]
-id = "check"
-label = "Check program"
-mode = "read_only"
-
-[[tool.setup-system.manifest.actions]]
-id = "install"
-label = "Install"
-target = "install"
-permissions = ["root"]
-mode = "mutation"
-[[tool.setup-system.manifest.actions.requires]]
-id = "system.packages"
-version = ">=1,<2"
-
-[[tool.setup-system.manifest.actions]]
-id = "update"
-label = "Update"
-target = "update"
-permissions = ["root"]
-mode = "mutation"
-[[tool.setup-system.manifest.actions.requires]]
-id = "system.packages"
-version = ">=1,<2"
-
-[[tool.setup-system.manifest.actions]]
-id = "uninstall"
-label = "Uninstall"
-target = "uninstall"
-permissions = ["root"]
-mode = "mutation"
-[[tool.setup-system.manifest.actions.requires]]
-id = "system.packages"
-version = ">=1,<2"
-
-[[tool.setup-system.manifest.actions]]
-id = "activate-login"
-label = "Activate graphical login"
-target = "activate-login"
-permissions = ["root"]
-mode = "mutation"
-[[tool.setup-system.manifest.actions.requires]]
-id = "system.platform"
-version = ">=1,<2"

@@ -1,18 +1,17 @@
 """Append safe diagnostic events independently of the recovery ledger."""
 
-import json
+import fcntl
 import os
-import re
 import stat
-import traceback
 from pathlib import Path
 from uuid import UUID
 
 import anyio
-from setup_system_sdk.files.user_storage import private_directory
-from setup_system_sdk.operations import ActionEvent, Executor
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.errors import Error
+from setup_system_sdk.adapters.failure_reporting import failure_report
+from setup_system_sdk.adapters.process_logs import diagnostic_store
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.failures import FailureReport, OperationError
+from setup_system_sdk.contracts.operations import ActionEvent, Executor
 
 
 class JournalEvent(Inputs):
@@ -36,7 +35,7 @@ class Journal:
         await anyio.to_thread.run_sync(self._append, "events.jsonl", line)
 
     def _append(self, name: str, line: bytes) -> None:
-        with private_directory(self.folder) as folder:
+        with diagnostic_store(self.folder, create=True) as folder:
             descriptor = os.open(
                 name,
                 os.O_APPEND
@@ -57,13 +56,18 @@ class Journal:
                     or info.st_mode & 0o077
                 ):
                     raise ValueError("Unsafe diagnostic journal")
-                os.write(descriptor, line)
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+                view = memoryview(line)
+                while view:
+                    view = view[os.write(descriptor, view) :]
+                if name == "failures.jsonl":
+                    os.fsync(descriptor)
             finally:
                 os.close(descriptor)
 
     def record_failure(
         self,
-        detail: Error,
+        detail: FailureReport,
         failure: BaseException,
         *,
         stage: str,
@@ -71,57 +75,29 @@ class Journal:
         executor: Executor | None = None,
         exit_code: int | None = None,
     ) -> None:
-        """Write bounded metadata and stack locations without exception text or locals."""
-
-        def leaves(error: BaseException) -> list[BaseException]:
-            if isinstance(error, BaseExceptionGroup):
-                return [leaf for child in error.exceptions for leaf in leaves(child)]
-            return [error]
-
-        frames = traceback.extract_tb(failure.__traceback__, limit=24)
-        safe_frames = [
-            {"file": Path(frame.filename).name, "line": frame.lineno, "function": frame.name}
-            for frame in frames
-            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", frame.name)
-            and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", Path(frame.filename).name)
-        ]
-        safe_context = {}
-        for key, value in detail.context.items():
-            if key in {"stage", "component", "module"} and re.fullmatch(
-                r"[A-Za-z_][A-Za-z0-9_.-]{0,127}", value
-            ):
-                safe_context[key] = value
-            elif key == "hostname" and re.fullmatch(r"[a-z0-9.-]{1,253}", value):
-                safe_context[key] = value
-            elif key in {"http_status", "exit_code"} and re.fullmatch(r"[0-9]{1,3}", value):
-                safe_context[key] = value
-        exception_names = [type(leaf).__name__ for leaf in leaves(failure)[:16]]
-        record = {
-            "diagnostic_id": str(detail.diagnostic_id) if detail.diagnostic_id else None,
-            "operation_id": str(detail.operation_id) if detail.operation_id else None,
-            "code": detail.code.value,
-            "stage": stage,
-            "plugin_id": (
-                plugin_id
-                if plugin_id and re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", plugin_id)
-                else None
-            ),
-            "executor": executor.model_dump(mode="json") if executor else None,
-            "exit_code": exit_code,
-            "exception_types": [
-                name
-                for name in exception_names
-                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name)
-            ],
-            "context": safe_context,
-            "frames": safe_frames,
-        }
-        line = (json.dumps(record, separators=(",", ":")) + "\n").encode()
-        self._append("failures.jsonl", line)
+        """Persist the same sanitized failure presented to the operator."""
+        report = failure_report(
+            failure if detail.cause is None else OperationError(detail),
+            stage=stage,
+            operation_id=detail.operation_id,
+            component=plugin_id,
+            generation=executor.generation if executor else None,
+            release_digest=executor.release_digest if executor else None,
+        )
+        detail = detail.model_copy(
+            update={
+                "stage": detail.stage or stage,
+                "cause": detail.cause or report.cause,
+                "plugin_id": detail.plugin_id or plugin_id,
+                "generation": detail.generation or report.generation,
+                "release_digest": detail.release_digest or report.release_digest,
+            }
+        )
+        self._append("failures.jsonl", detail.model_dump_json(exclude_none=True).encode() + b"\n")
 
     async def emit_failure(
         self,
-        detail: Error,
+        detail: FailureReport,
         failure: BaseException,
         *,
         stage: str,

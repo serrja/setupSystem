@@ -6,8 +6,7 @@ from uuid import UUID
 
 import anyio
 from pydantic import SecretBytes
-
-from setup_system.infrastructure.trust import TrustedExecution
+from setup_system_sdk.contracts.native_execution import TrustedExecution
 
 
 @dataclass(frozen=True)

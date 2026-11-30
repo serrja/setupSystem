@@ -4,8 +4,8 @@ from pathlib import PurePosixPath
 from typing import Annotated, Self
 
 from pydantic import Field, StrictBool, StrictInt, StrictStr, field_validator, model_validator
-from setup_system_sdk.files.contracts import ContractModel
-from setup_system_sdk.schemas.common import Inputs
+from setup_system_sdk.contracts.base import ContractModel
+from setup_system_sdk.contracts.common import Inputs
 
 ADMIN_REQUEST_BYTES = 32 * 1024
 

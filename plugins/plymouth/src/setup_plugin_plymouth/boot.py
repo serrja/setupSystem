@@ -18,9 +18,9 @@ from pathlib import Path
 
 from pydantic import TypeAdapter
 from setup_system_desktop_theme.palette import palette
-from setup_system_sdk.files.system_paths import protected
-from setup_system_sdk.files.templates import render_asset
-from setup_system_sdk.processes import run_command
+from setup_system_sdk.adapters.posix.system_paths import protected
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.operations.files.templates import render_asset
 
 from .models import UnlockPlan
 from .recovery import BootRecovery
@@ -44,13 +44,12 @@ BOOT_TOOLS = (
 )
 
 
-def _command(args: list[str]) -> str:
-    return run_command(
+def _command(io: WorkerThreadIO, args: list[str]) -> str:
+    return io.command(
         args,
         check=True,
-        discard_output=args[0]
+        stream_output=args[0]
         in {"/usr/sbin/mkinitramfs", "/usr/sbin/grub-mkconfig", "/usr/bin/grub-script-check"},
-        discard_stderr=True,
         max_output_bytes=16 * 1024 * 1024 if args[0] == "/usr/bin/lsinitramfs" else None,
         timeout=15
         if args[0] in {"/usr/bin/findmnt", "/usr/bin/lsblk", "/usr/bin/efibootmgr"}
@@ -59,8 +58,9 @@ def _command(args: list[str]) -> str:
     ).stdout
 
 
-def _mount(path: str) -> tuple[str, str, str]:
+def _mount(io: WorkerThreadIO, path: str) -> tuple[str, str, str]:
     info = _command(
+        io,
         [
             "/usr/bin/findmnt",
             "--noheadings",
@@ -69,17 +69,18 @@ def _mount(path: str) -> tuple[str, str, str]:
             "SOURCE,FSTYPE,TARGET",
             "--target",
             path,
-        ]
+        ],
     ).split()
     if len(info) != 3 or not re.fullmatch(r"/dev/[a-zA-Z0-9_./+-]+", info[0]):
         raise ValueError(f"Cannot identify a block device for {path}")
     return info[0], info[1], info[2]
 
 
-def _layers(source: str) -> list[list[str]]:
+def _layers(io: WorkerThreadIO, source: str) -> list[list[str]]:
     return [
         line.split()
         for line in _command(
+            io,
             [
                 "/usr/bin/lsblk",
                 "--inverse",
@@ -88,13 +89,15 @@ def _layers(source: str) -> list[list[str]]:
                 "--output",
                 "TYPE,FSTYPE",
                 source,
-            ]
+            ],
         ).splitlines()
     ]
 
 
-def _efi_loader() -> str:
-    lines = _command(["/usr/bin/efibootmgr", "-v"]).splitlines()
+def _efi_loader(
+    io: WorkerThreadIO,
+) -> str:
+    lines = _command(io, ["/usr/bin/efibootmgr", "-v"]).splitlines()
     current = next(
         (
             line.removeprefix("BootCurrent: ").strip()
@@ -119,15 +122,17 @@ def _kernel() -> str:
     return kernel
 
 
-def _identity() -> str:
+def _identity(
+    io: WorkerThreadIO,
+) -> str:
     kernel = _kernel()
-    root, boot, esp = _mount("/"), _mount("/boot"), _mount("/boot/efi")
-    root_layers = _layers(root[0])
+    root, boot, esp = _mount(io, "/"), _mount(io, "/boot"), _mount(io, "/boot/efi")
+    root_layers = _layers(io, root[0])
     if not any("crypt" in row for row in root_layers) or not any(
         "crypto_LUKS" in row for row in root_layers
     ):
         raise ValueError("Root must already use LUKS with initramfs password unlock")
-    boot_layers = _layers(boot[0])
+    boot_layers = _layers(io, boot[0])
     if (
         boot[2] != "/boot"
         or not boot_layers
@@ -138,7 +143,7 @@ def _identity() -> str:
         )
     if esp[2] != "/boot/efi" or esp[1] != "vfat" or not (SYS / "firmware/efi").is_dir():
         raise ValueError("A mounted EFI system partition and active Debian GRUB EFI are required")
-    loader = _efi_loader()
+    loader = _efi_loader(io)
     if "nomodeset" in CMDLINE.read_text().split() or not any(
         (SYS / "class/drm").glob("card[0-9]*/device/driver")
     ):
@@ -181,9 +186,11 @@ def prerequisites() -> tuple[str, ...]:
     return tuple(name for name, path in probes.items() if not Path(path).is_file())
 
 
-def inspect_unlock() -> UnlockPlan:
+def inspect_unlock(
+    io: WorkerThreadIO,
+) -> UnlockPlan:
     try:
-        identity = _identity()
+        identity = _identity(io)
         try:
             _check_password_unlock()
         except PermissionError:
@@ -237,10 +244,10 @@ def _theme_config(raw: bytes) -> bytes:
     return "".join(lines).encode()
 
 
-def _verify_listing(image: Path, *, themed: bool) -> None:
+def _verify_listing(io: WorkerThreadIO, image: Path, *, themed: bool) -> None:
     names = {
         item.removeprefix("./")
-        for item in _command(["/usr/bin/lsinitramfs", str(image)]).splitlines()
+        for item in _command(io, ["/usr/bin/lsinitramfs", str(image)]).splitlines()
     }
     if not (
         {"cryptroot/crypttab", "scripts/local-top/cryptroot"} <= names
@@ -302,11 +309,13 @@ def _verification_path() -> Path:
     return ETC / "plymouth/setup-system-unlock.verified"
 
 
-def _verification_stamp() -> bytes:
-    return ("setup-system-unlock-v1 " + _identity() + "\n").encode()
+def _verification_stamp(
+    io: WorkerThreadIO,
+) -> bytes:
+    return ("setup-system-unlock-v1 " + _identity(io) + "\n").encode()
 
 
-def is_current(root: Path | None) -> bool:
+def is_current(io: WorkerThreadIO, root: Path | None) -> bool:
     if prerequisites():
         return False
     kernel = _kernel()
@@ -320,22 +329,23 @@ def is_current(root: Path | None) -> bool:
         ):
             stamp = _verification_path()
             protected(stamp, directory=False)
-            return stamp.read_bytes() == _verification_stamp()
-        _verify_listing(BOOT / ("initrd.img-" + kernel), themed=True)
-        _verify_grub(BOOT / "grub/grub.cfg", kernel)
+            return stamp.read_bytes() == _verification_stamp(io)
+        _verify_listing(io, BOOT / ("initrd.img-" + kernel), themed=True)
+        _verify_grub(io, BOOT / "grub/grub.cfg", kernel)
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
     return True
 
 
 def apply_unlock(
+    io: WorkerThreadIO,
     expected: str | None,
     *,
     root: Path | None = None,
     packages: tuple[str, ...] | list[str] = (),
     install: Callable[[tuple[str, ...]], None] | None = None,
 ) -> bool:
-    if os.geteuid() != 0 or _identity() != expected:
+    if os.geteuid() != 0 or _identity(io) != expected:
         raise ValueError("Boot state changed or privileged revalidation failed")
     needed = prerequisites()
     if (
@@ -364,7 +374,7 @@ def apply_unlock(
     for path, data in desired.items():
         if path != config and path.exists() and path.read_bytes() != data:
             raise ValueError(f"Managed boot destination conflicts with existing {path}")
-    _verify_listing(image, themed=False)
+    _verify_listing(io, image, themed=False)
     protected(STATE)
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     backup_bytes = sum(path.stat().st_size for path in destinations if path.exists())
@@ -374,12 +384,12 @@ def apply_unlock(
         BOOT
     ).free < rebuild_bytes + (backup_bytes if same_device else 0):
         raise ValueError("Insufficient space for both verified backups and rebuilt boot images")
-    if install is None and is_current(root):
+    if install is None and is_current(io, root):
         return False
     backup_dir = Path(tempfile.mkdtemp(prefix="unlock-", dir=STATE))
     recovery = BootRecovery(backup_dir, kernel, destinations)
     try:
-        if _identity() != expected:
+        if _identity(io) != expected:
             raise ValueError("Boot state changed while backing up the reviewed configuration")
         config_backup = recovery.originals[config]
         desired[config] = _theme_config(config_backup[0].read_bytes() if config_backup else b"")
@@ -415,18 +425,18 @@ def apply_unlock(
         with tempfile.TemporaryDirectory(prefix=".setup-system-", dir=BOOT) as directory:
             candidate = Path(directory) / "initrd"
             fresh_grub = Path(directory) / "grub.cfg"
-            _command(["/usr/sbin/mkinitramfs", "-o", str(candidate), kernel])
-            _verify_listing(candidate, themed=True)
-            _command(["/usr/sbin/grub-mkconfig", "-o", str(fresh_grub)])
-            _verify_grub(fresh_grub, kernel)
+            _command(io, ["/usr/sbin/mkinitramfs", "-o", str(candidate), kernel])
+            _verify_listing(io, candidate, themed=True)
+            _command(io, ["/usr/sbin/grub-mkconfig", "-o", str(fresh_grub)])
+            _verify_grub(io, fresh_grub, kernel)
             for path, prepared in ((image, candidate), (grub, fresh_grub)):
                 prior = recovery.originals[path]
                 if prior is None:
                     raise ValueError("Required boot file disappeared during rebuild")
                 recovery.publish(path, prepared, prior[1])
-        if not is_current(root):
+        if not is_current(io, root):
             raise ValueError("Installed boot configuration did not pass readback")
-        recovery.publish(stamp, _verification_stamp(), 0o644)
+        recovery.publish(stamp, _verification_stamp(io), 0o644)
         recovery.checkpoint("needs_reboot")
         return True
     except BaseException:
@@ -434,8 +444,8 @@ def apply_unlock(
         raise
 
 
-def _verify_grub(path: Path, kernel: str) -> None:
-    _command(["/usr/bin/grub-script-check", str(path)])
+def _verify_grub(io: WorkerThreadIO, path: Path, kernel: str) -> None:
+    _command(io, ["/usr/bin/grub-script-check", str(path)])
     grub = path.read_text()
     commands = [
         line.split()

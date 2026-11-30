@@ -2,10 +2,10 @@
 
 from uuid import UUID
 
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.enums.resources import ResourceEffect, ResourceOwnership
-from setup_system_sdk.operations import Receipt, Result, StepPlan
-from setup_system_sdk.resources import Resource
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.enums.resources import ResourceEffect, ResourceOwnership
+from setup_system_sdk.contracts.operations import Receipt, Result, StepPlan
+from setup_system_sdk.contracts.resources import Resource
 
 from setup_system.domain.operations import SUCCESS
 

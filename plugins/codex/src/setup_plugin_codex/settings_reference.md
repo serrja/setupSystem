@@ -2,6 +2,22 @@
 
 Generated from the plugin's Pydantic settings and action inputs.
 
+## 🧭 Action contracts
+
+| Action ID | Inputs | Step and version | Execution | Verification | File rollback |
+| --- | --- | --- | --- | --- | --- |
+| `check` | `Inputs` | `check/2` | Preview via `check` | Returned with preview | — |
+| `install` | `Inputs` | `install/2` | `install` | `verify` | Restore reviewed changes |
+| `update` | `Inputs` | `update/2` | `install` | `verify` | Restore reviewed changes |
+| `configure` | `Project` | `configure/2` | `ClientFiles.execute` | `ClientFiles.verify` | Restore reviewed changes |
+| `login` | `SignIn` | `login/2` | `login` | `verify_login` | — |
+| `status` | `Inputs` | `status/2` | Preview via `status_plan` | Returned with preview | — |
+| `logout` | `Inputs` | `logout/2` | `logout` | `verify_logout` | — |
+| `mcp` | `Inputs` | `mcp/2` | Preview via `mcp` | Returned with preview | — |
+| `skills` | `Inputs` | `skills/2` | Preview via `skills` | Returned with preview | — |
+| `uninstall` | `Inputs` | `uninstall/2` | `remove` | `verify` | — |
+| `configure-mcp` | `McpServer` | `configure-mcp/2` | `ClientFiles.execute` | `ClientFiles.verify` | Restore reviewed changes |
+
 ## ⚙️ Settings
 
 | Field | Description | Default | Constraints |

@@ -2,20 +2,20 @@
   "id": "docker",
   "name": "Docker",
   "author": "serrja",
-  "category": "applications",
-  "kind": "application",
-  "sdk": ">=3,<4",
-  "entry_point": "setup_plugin_docker.plugin:Plugin",
-  "version": "2.0.0",
+  "shortcut_title": null,
+  "revision": 2,
+  "sdk": "<5,>=4",
+  "entry_point": "setup_plugin_docker.definition:definition",
+  "version": "3.0.0",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
-    "root",
-    "user-service",
+    "account-status",
     "client-context",
-    "remove-selected",
-    "user-files",
     "native-terminal",
-    "account-status"
+    "remove-selected",
+    "root",
+    "user-files",
+    "user-service"
   ],
   "provides": [],
   "capabilities": [
@@ -26,15 +26,19 @@
   "dependencies": [],
   "actions": [
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "install",
       "label": "Install",
+      "shortcut": null,
       "page": "actions",
       "target": "install",
       "permissions": [
@@ -45,15 +49,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "update",
       "label": "Update",
+      "shortcut": null,
       "page": "actions",
       "target": "update",
       "permissions": [
@@ -64,15 +72,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": "program",
       "id": "uninstall",
       "label": "Uninstall",
+      "shortcut": null,
       "page": "actions",
       "target": "uninstall",
       "permissions": [
@@ -83,10 +95,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "check",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "check",
       "label": "Check Docker",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -95,10 +111,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "setup-mode",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "setup-mode",
       "label": "Select local daemon context",
+      "shortcut": null,
       "page": "actions",
       "target": "setup-mode",
       "permissions": [
@@ -110,10 +130,14 @@
       "description": "Select the reviewed local Docker daemon context for the current user."
     },
     {
+      "contract_version": "2",
+      "step_key": "create-context",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "create-context",
       "label": "Create context",
+      "shortcut": null,
       "page": "actions",
       "target": "create-context",
       "permissions": [
@@ -124,10 +148,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "start-service",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "start-service",
       "label": "Start service",
+      "shortcut": null,
       "page": "actions",
       "target": "start-service",
       "permissions": [
@@ -138,10 +166,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "stop-service",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "stop-service",
       "label": "Stop service",
+      "shortcut": null,
       "page": "actions",
       "target": "stop-service",
       "permissions": [
@@ -152,10 +184,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "login",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "login",
       "label": "Registry login",
+      "shortcut": null,
       "page": "accounts",
       "target": "login",
       "permissions": [
@@ -167,10 +203,14 @@
       "description": "Open the official client in a separate terminal and verify the selected sign-in."
     },
     {
+      "contract_version": "2",
+      "step_key": "logout",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "logout",
       "label": "Registry logout",
+      "shortcut": null,
       "page": "accounts",
       "target": "logout",
       "permissions": [],
@@ -179,10 +219,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "prune",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "prune",
       "label": "Remove one unused image",
+      "shortcut": null,
       "page": "actions",
       "target": "prune",
       "permissions": [
@@ -193,15 +237,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "start-system-service",
       "label": "Start system daemon",
+      "shortcut": null,
       "page": "actions",
       "target": "start-system-service",
       "permissions": [
@@ -212,15 +260,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "stop-system-service",
       "label": "Stop system daemon",
+      "shortcut": null,
       "page": "actions",
       "target": "stop-system-service",
       "permissions": [
@@ -231,10 +283,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "configure",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "configure",
       "label": "Configure rootless daemon logs",
+      "shortcut": null,
       "page": "actions",
       "target": "configure",
       "permissions": [
@@ -245,10 +301,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "remove-owned-contexts",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": "local",
       "id": "remove-owned-contexts",
       "label": "Remove owned client contexts",
+      "shortcut": null,
       "page": "actions",
       "target": "remove-owned-contexts",
       "permissions": [
@@ -262,17 +322,23 @@
   "session_fields": [],
   "environment_fields": {},
   "settings_schema": {
+    "$defs": {
+      "EngineMode": {
+        "enum": [
+          "rootful",
+          "rootless"
+        ],
+        "title": "EngineMode",
+        "type": "string"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "mode": {
+        "$ref": "#/$defs/EngineMode",
         "default": "rootless",
         "description": "Rootful socket access grants root-equivalent control. Review the mode action to select an Engine. Saving this preference does not start a daemon or grant access.",
-        "enum": [
-          "rootless",
-          "rootful"
-        ],
         "title": "Daemon mode",
-        "type": "string",
         "ui": {
           "storage": "settings",
           "secret": false,
@@ -309,63 +375,31 @@
       "title": "Inputs",
       "type": "object"
     },
-    "configure": {
+    "setup-mode": {
       "additionalProperties": false,
       "properties": {
-        "driver": {
-          "default": "local",
-          "description": "Choose the supported log driver for this Docker configuration.",
-          "enum": [
-            "local",
-            "json-file"
+        "context": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "title": "Container log driver",
-          "type": "string",
+          "default": null,
+          "description": "Use the rootless or default context when unselected.",
+          "title": "Existing local Docker context",
           "ui": {
+            "choice_provider": "mode_contexts",
             "storage": "action",
             "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        },
-        "log_size_mib": {
-          "default": 10,
-          "description": "Limit the size of an individual container log file in MiB.",
-          "maximum": 1024,
-          "minimum": 1,
-          "title": "Maximum log file size",
-          "type": "integer",
-          "ui": {
-            "units": "MiB",
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
-          }
-        },
-        "log_files": {
-          "default": 3,
-          "description": "Set the maximum number of rotated log files kept per container.",
-          "maximum": 64,
-          "minimum": 1,
-          "title": "Number of rotated log files",
-          "type": "integer",
-          "ui": {
-            "storage": "action",
-            "secret": false,
-            "visible_when": {},
-            "choice_provider": null
+            "visible_when": {}
           }
         }
       },
-      "title": "Daemon",
-      "type": "object"
-    },
-    "remove-owned-contexts": {
-      "additionalProperties": false,
-      "description": "Remove only unchanged, previously created local client contexts.",
-      "properties": {},
-      "title": "RemoveContexts",
+      "title": "DaemonMode",
       "type": "object"
     },
     "create-context": {
@@ -447,33 +481,6 @@
       "title": "Registry",
       "type": "object"
     },
-    "setup-mode": {
-      "additionalProperties": false,
-      "properties": {
-        "context": {
-          "anyOf": [
-            {
-              "pattern": "^[a-z][a-z0-9_-]{0,63}$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Use the rootless or default context when unselected.",
-          "title": "Existing local Docker context",
-          "ui": {
-            "choice_provider": "mode_contexts",
-            "storage": "action",
-            "secret": false,
-            "visible_when": {}
-          }
-        }
-      },
-      "title": "DaemonMode",
-      "type": "object"
-    },
     "prune": {
       "additionalProperties": false,
       "properties": {
@@ -506,6 +513,65 @@
       "additionalProperties": false,
       "properties": {},
       "title": "Inputs",
+      "type": "object"
+    },
+    "configure": {
+      "additionalProperties": false,
+      "properties": {
+        "driver": {
+          "default": "local",
+          "description": "Choose the supported log driver for this Docker configuration.",
+          "enum": [
+            "local",
+            "json-file"
+          ],
+          "title": "Container log driver",
+          "type": "string",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        },
+        "log_size_mib": {
+          "default": 10,
+          "description": "Limit the size of an individual container log file in MiB.",
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Maximum log file size",
+          "type": "integer",
+          "ui": {
+            "units": "MiB",
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        },
+        "log_files": {
+          "default": 3,
+          "description": "Set the maximum number of rotated log files kept per container.",
+          "maximum": 64,
+          "minimum": 1,
+          "title": "Number of rotated log files",
+          "type": "integer",
+          "ui": {
+            "storage": "action",
+            "secret": false,
+            "visible_when": {},
+            "choice_provider": null
+          }
+        }
+      },
+      "title": "Daemon",
+      "type": "object"
+    },
+    "remove-owned-contexts": {
+      "additionalProperties": false,
+      "description": "Remove only unchanged, previously created local client contexts.",
+      "properties": {},
+      "title": "RemoveContexts",
       "type": "object"
     }
   },

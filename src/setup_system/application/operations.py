@@ -2,32 +2,54 @@
 
 from collections.abc import Awaitable, Callable
 from functools import partial
-from pathlib import Path
 from uuid import UUID, uuid4
 
 import anyio
 from anyio.abc import TaskGroup
-from setup_system_sdk.enums.operation import ActionMode, Outcome, WorkerMethod
-from setup_system_sdk.enums.permissions import Permission
-from setup_system_sdk.operations import Plan, Receipt, Result, StepPlan
-from setup_system_sdk.schemas.common import Values
-from setup_system_sdk.schemas.wire import Request
+from setup_system_sdk.adapters.failure_reporting import failure_report
+from setup_system_sdk.contracts.common import Values
+from setup_system_sdk.contracts.enums.operation import ActionMode, Outcome, WorkerMethod
+from setup_system_sdk.contracts.enums.permissions import Permission
+from setup_system_sdk.contracts.failures import FailureReport, OperationError
+from setup_system_sdk.contracts.operations import Plan, Receipt, Result, StepPlan
+from setup_system_sdk.contracts.transport import (
+    ExecuteRequest,
+    PlanRequest,
+    ReadbackRequest,
+    VerifyRequest,
+)
 
 from setup_system.application.authorization import AuthorizationRequest, Authorize, before_execution
 from setup_system.application.ledger import LedgerService, ResumePlan
+from setup_system.application.ports.plugins import (
+    AcquireLocks,
+    FailureJournal,
+    NativeLauncher,
+    PluginRegistry,
+    WorkerClient,
+)
 from setup_system.application.providers import ProviderBroker
 from setup_system.application.rollback import RollbackPlanner
-from setup_system.configuration.profiles import SavedValues
+from setup_system.domain.confirmation import Approval, ProviderBinding
 from setup_system.domain.confirmation import ConfirmedSnapshot as Snapshot
-from setup_system.domain.confirmation import ProviderBinding
 from setup_system.domain.operations import SUCCESS
-from setup_system.errors import OperationError
-from setup_system.infrastructure.locks import acquire
-from setup_system.infrastructure.plugins.registry import PluginRegistry
-from setup_system.infrastructure.plugins.workers import WorkerClient
-from setup_system.infrastructure.trust import NativeLauncher
+from setup_system.domain.releases import PluginUnavailableError
+from setup_system.domain.settings import SavedValues
 
 PRIVILEGED = frozenset({Permission.ROOT, Permission.SU, Permission.SUDO})
+
+
+def failed_result(exc: BaseException, snapshot: Snapshot, stage: str) -> Result:
+    report = failure_report(
+        exc,
+        stage=stage,
+        operation_id=snapshot.operation_id,
+        component=snapshot.executor.plugin_id,
+        action_id=snapshot.action_id,
+        generation=snapshot.executor.generation,
+        release_digest=snapshot.executor.release_digest,
+    )
+    return Result(outcome=Outcome.UNKNOWN_OUTCOME, message=report.message[:8192], failure=report)
 
 
 class OperationService:
@@ -38,9 +60,10 @@ class OperationService:
         workers: WorkerClient,
         profile: Callable[[str], Awaitable[SavedValues]],
         ledger: LedgerService,
-        locks: Path,
+        locks: AcquireLocks,
         launcher: NativeLauncher,
         tasks: TaskGroup,
+        journal: FailureJournal,
     ) -> None:
         self.registry = registry
         self.broker = broker
@@ -51,6 +74,7 @@ class OperationService:
         self.locks = locks
         self.launcher = launcher
         self.tasks = tasks
+        self.journal = journal
         self.active: dict[str, UUID] = {}
         self.finished: dict[UUID, anyio.Event] = {}
         self.pending: dict[UUID, anyio.Event] = {}
@@ -111,7 +135,7 @@ class OperationService:
                 )
                 for cap, p in providers.items()
             }
-        except ValueError as error:
+        except PluginUnavailableError as error:
             plan = Plan(outcome=Outcome.BLOCKED, summary=str(error))
             values = document.values
         else:
@@ -121,7 +145,7 @@ class OperationService:
             route = self.broker.route(key, providers, approved, holdings)
             reply = await self.workers.call(
                 release,
-                Request(
+                PlanRequest(
                     plugin_id=plugin_id,
                     operation_id=key,
                     method=WorkerMethod.PLAN,
@@ -145,19 +169,14 @@ class OperationService:
                 if step.capability:
                     if step not in approved:
                         raise ValueError("Provider did not plan this step")
-                elif step.executor != release.executor or step.handler != action_id:
+                elif (
+                    step.executor != release.executor
+                    or step.handler != action_id
+                    or step.contract_version != action.contract_version
+                ):
                     raise ValueError("Unexpected local step executor or handler")
                 if PRIVILEGED.intersection(step.permissions):
-                    try:
-                        await anyio.to_thread.run_sync(
-                            self.launcher.trust.resolve, step, bindings, plan.steps
-                        )
-                    except (OSError, ValueError):
-                        plan = Plan(
-                            outcome=Outcome.BLOCKED,
-                            summary="Check the native executor and its approved provider releases.",
-                        )
-                        break
+                    await anyio.to_thread.run_sync(self.launcher.trust.resolve, step, bindings)
         return Snapshot(
             operation_id=key,
             executor=release.executor,
@@ -194,13 +213,33 @@ class OperationService:
         if token:
             token.set()
 
+    async def record_failure(self, result: Result) -> Result:
+        if result.failure is None:
+            return result
+        report = result.failure.model_copy(update={"outcome": result.outcome})
+        try:
+            await self.journal.emit_failure(
+                report,
+                OperationError(report),
+                stage=report.stage or "execute",
+                plugin_id=report.plugin_id,
+            )
+        except (ValueError, OSError) as exc:
+            report = report.model_copy(
+                update={
+                    "related": (*report.related, failure_report(exc, stage="diagnostic_storage"))
+                }
+            )
+        return result.model_copy(update={"failure": report})
+
     async def apply(
         self,
-        snapshot: Snapshot,
+        approval: Approval,
         authorize: Authorize | None = None,
         *,
         resume: ResumePlan | None = None,
     ) -> Result:
+        snapshot = approval.open()
         plugin = snapshot.executor.plugin_id
         if snapshot.operation_id in self.pending or plugin in self.active:
             raise ValueError("This operation is already running")
@@ -219,7 +258,9 @@ class OperationService:
 
         async def run() -> None:
             try:
-                results.append(await self._apply(snapshot, authorize, token, resume))
+                result = await self._apply(approval.open(), authorize, token, resume)
+                result = await self.record_failure(result)
+                results.append(result)
             except Exception as error:
                 results.append(error)
             finally:
@@ -253,7 +294,7 @@ class OperationService:
             raise ValueError("This plan cannot be applied")
         identities = snapshot.executors()
         lock_keys = ["operation/" + str(key), *("plugin/" + p.plugin_id for p in identities)]
-        async with acquire(self.locks, lock_keys, wait=False):
+        async with self.locks(lock_keys, wait=False):
             with self.registry.leases(identities):
                 completed: tuple[str, ...] = ()
                 if resume is None:
@@ -273,12 +314,12 @@ class OperationService:
                         raise ValueError("The recovery confirmation changed")
                     await self.ledger.reserve_resume(resume)
                     completed = resume.completed
-                preparation_error = None
+                preparation_error: Exception | None = None
+                primary: FailureReport | None = None
                 for step in snapshot.plan.steps:
                     if step.step_key in completed:
                         continue
-                    async with acquire(
-                        self.locks,
+                    async with self.locks(
                         ["step/" + k for k in step.lock_keys],
                         wait=True,
                         cancelled=token,
@@ -307,7 +348,6 @@ class OperationService:
                                     self.launcher.trust.resolve,
                                     step,
                                     snapshot.providers,
-                                    snapshot.plan.steps,
                                 )
                                 if authorize:
                                     secret = await before_execution(
@@ -316,16 +356,14 @@ class OperationService:
                                     )
                                 if secret is None:
                                     break
-                        except OperationError as error:
+                        except Exception as error:
                             preparation_error = error
-                            break
-                        except (RuntimeError, OSError, ValueError):
                             break
                         if token.is_set():
                             break
                         await self.ledger.mark_running(key, step)
                         release = self.registry.resolve_executor(step.executor)
-                        req = Request(
+                        req = ExecuteRequest(
                             plugin_id=release.manifest.id,
                             operation_id=key,
                             action_id=snapshot.action_id,
@@ -355,17 +393,43 @@ class OperationService:
                             ).receipt
                             if receipt:
                                 await self.ledger.record_applied(key, step, receipt)
-                        except Exception:
-                            receipt = None
+                                primary = receipt.result.failure or primary
+                        except Exception as exc:
+                            primary = failed_result(exc, snapshot, "execute").failure
                         result = await self.readback(snapshot, step, receipt)
+                        if primary:
+                            related = (
+                                (result.failure,)
+                                if result.failure and result.failure != primary
+                                else ()
+                            )
+                            result = result.model_copy(
+                                update={
+                                    "failure": primary.model_copy(
+                                        update={
+                                            "related": (*primary.related, *related),
+                                            "recovery": result.message,
+                                            "outcome": result.outcome,
+                                        }
+                                    )
+                                }
+                            )
                         try:
                             await self.ledger.record_verified(key, step, result)
-                        except ValueError:
-                            result = Result(
-                                outcome=Outcome.UNKNOWN_OUTCOME,
-                                message="Readback exceeded the confirmed step",
-                            )
+                        except ValueError as exc:
+                            result = failed_result(exc, snapshot, "record_readback")
+                            if primary:
+                                result = result.model_copy(
+                                    update={
+                                        "failure": primary.model_copy(
+                                            update={"recovery": result.message}
+                                        )
+                                    }
+                                )
                             await self.ledger.record_verified(key, step, result)
+                        if result.outcome is Outcome.NOT_APPLIED:
+                            await self.ledger.finish(snapshot, result.outcome)
+                            return result
                         if result.outcome not in SUCCESS:
                             outcome = (
                                 Outcome.PARTIAL
@@ -378,14 +442,13 @@ class OperationService:
                 else:
                     try:
                         result = await self._verify(snapshot)
-                    except OperationError as error:
-                        result = Result(
-                            outcome=Outcome.UNKNOWN_OUTCOME, message=error.detail.message
-                        )
-                    except (RuntimeError, ValueError, OSError):
-                        result = Result(
-                            outcome=Outcome.UNKNOWN_OUTCOME,
-                            message="The final verification requires recovery",
+                    except Exception as exc:
+                        result = failed_result(exc, snapshot, "verify")
+                    if primary:
+                        result = result.model_copy(
+                            update={
+                                "failure": primary.model_copy(update={"recovery": result.message})
+                            }
                         )
                     if result.outcome in {Outcome.CANCELLED, Outcome.FAILED, Outcome.BLOCKED}:
                         result = result.model_copy(
@@ -396,7 +459,9 @@ class OperationService:
                 outcome = await self.ledger.interruption(key)
                 await self.ledger.finish(snapshot, outcome)
                 if preparation_error is not None:
-                    raise preparation_error
+                    return failed_result(preparation_error, snapshot, "prepare").model_copy(
+                        update={"outcome": outcome}
+                    )
                 return Result(
                     outcome=outcome, message="Execution stopped. Preview the remaining changes."
                 )
@@ -415,7 +480,7 @@ class OperationService:
         providers = self.broker.retained(action, snapshot)
         reply = await self.workers.call(
             release,
-            Request(
+            VerifyRequest(
                 plugin_id=plugin,
                 operation_id=key,
                 action_id=snapshot.action_id,
@@ -427,9 +492,7 @@ class OperationService:
             ),
             route=self.broker.route(key, providers, [], snapshot.holdings, inspect_only=True),
         )
-        return reply.result or Result(
-            outcome=Outcome.UNKNOWN_OUTCOME, message="Missing final verification"
-        )
+        return reply.result
 
     async def readback(self, snapshot: Snapshot, step: StepPlan, receipt: Receipt | None) -> Result:
         try:
@@ -443,7 +506,7 @@ class OperationService:
                 )
             reply = await self.workers.call(
                 release,
-                Request(
+                ReadbackRequest(
                     plugin_id=release.manifest.id,
                     operation_id=snapshot.operation_id,
                     method=WorkerMethod.READBACK,
@@ -453,15 +516,6 @@ class OperationService:
                 ),
                 route=route,
             )
-            if reply.result:
-                return reply.result
-        except OperationError as error:
-            return Result(outcome=Outcome.UNKNOWN_OUTCOME, message=error.detail.message)
-        except ValueError as error:
-            return Result(outcome=Outcome.UNKNOWN_OUTCOME, message=str(error))
-        except (RuntimeError, OSError):
-            pass
-        return Result(
-            outcome=Outcome.UNKNOWN_OUTCOME,
-            message="The executor could not confirm the step outcome",
-        )
+            return reply.result
+        except Exception as exc:
+            return failed_result(exc, snapshot, "readback")

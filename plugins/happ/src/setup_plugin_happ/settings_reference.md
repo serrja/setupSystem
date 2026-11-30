@@ -2,6 +2,25 @@
 
 Generated from the plugin's Pydantic settings and action inputs.
 
+## 🧭 Action contracts
+
+| Action ID | Inputs | Step and version | Execution | Verification | File rollback |
+| --- | --- | --- | --- | --- | --- |
+| `check` | `Inputs` | `check/2` | Preview via `ActionServices.plan` | Returned with preview | — |
+| `save-subscription` | `Subscription` | `save-subscription/2` | `FilePublication.execute` | `FilePublication.verify` | — |
+| `import` | `SubscriptionID` | `import/2` | Preview via `PluginActions.plan_manual` | Returned with preview | — |
+| `update-subscription` | `SubscriptionID` | `update-subscription/2` | Preview via `PluginActions.plan_manual` | Returned with preview | — |
+| `remove-subscription` | `SubscriptionID` | `remove-subscription/2` | Preview via `PluginActions.plan_manual` | Returned with preview | — |
+| `export-route` | `Route` | `export-route/2` | `FilePublication.execute` | `PluginActions.observe_route` | — |
+| `reconnect` | `SubscriptionID` | `reconnect/2` | Preview via `PluginActions.plan_manual` | Returned with preview | — |
+| `install` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `update` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `uninstall` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `start-system-service` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `stop-system-service` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `forget-local` | `ForgetSubscription` | `forget-local/2` | `PluginActions.execute_removal` | `PluginActions.observe_removal` | — |
+| `forget-owned-files` | `ForgetAll` | `forget-owned-files/2` | `PluginActions.execute_removal` | `PluginActions.observe_removal` | — |
+
 ## ⚙️ Settings
 
 This operation has no editable parameters.

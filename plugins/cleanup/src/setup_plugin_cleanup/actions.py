@@ -1,17 +1,18 @@
 """Present the cleanup catalog and delegate reviewed package operations."""
 
-from setup_system_sdk.backend import Backend
-from setup_system_sdk.context import PluginContext
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.operations import Plan, Result
-from setup_system_sdk.providers import CapabilityRequest
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.settings import PluginSettings
+from setup_system_sdk.configuration.settings import PluginSettings
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.operations import Plan, Result
+from setup_system_sdk.contracts.providers import CapabilityRequest
+from setup_system_sdk.runtime.context import PluginContext
+from setup_system_sdk.runtime.delegation import delegated_plan
+from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_cleanup.models import catalog
 
 
-class PluginActions(Backend):
+class PluginActions(ActionServices):
     async def inspect(
         self, settings: PluginSettings, context: PluginContext | None = None
     ) -> Result:
@@ -20,7 +21,12 @@ class PluginActions(Backend):
         request = CapabilityRequest(
             capability="system.package-cleanup",
             step_key="packages",
-            payload={"consumer": "cleanup", "action": "inspect", "inputs": {}},
+            payload={
+                "release_digest": context.executor.release_digest,
+                "consumer": "cleanup",
+                "action": "inspect",
+                "inputs": {},
+            },
         )
         return Result.model_validate((await context.inspect_provider(request))["result"])
 
@@ -46,4 +52,4 @@ class PluginActions(Backend):
     ) -> Plan:
         if context is None:
             raise ValueError("Select a package cleanup provider")
-        return await self.delegated_plan(action_id, inputs, context)
+        return await delegated_plan(action_id, inputs, context)

@@ -2,11 +2,11 @@
   "id": "hyprlock",
   "name": "Hyprlock",
   "author": "serrja",
-  "category": "desktop",
-  "kind": "system",
-  "sdk": ">=3,<4",
-  "entry_point": "setup_plugin_hyprlock.plugin:Plugin",
-  "version": "2.0.0",
+  "shortcut_title": null,
+  "revision": 2,
+  "sdk": "<5,>=4",
+  "entry_point": "setup_plugin_hyprlock.definition:definition",
+  "version": "3.0.0",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
     "root",
@@ -19,10 +19,14 @@
   "dependencies": [],
   "actions": [
     {
+      "contract_version": "2",
+      "step_key": "check",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "check",
       "label": "Check program",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -31,15 +35,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "install",
       "label": "Install",
+      "shortcut": null,
       "page": "actions",
       "target": "install",
       "permissions": [
@@ -50,15 +58,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "update",
       "label": "Update",
+      "shortcut": null,
       "page": "actions",
       "target": "update",
       "permissions": [
@@ -69,15 +81,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": "program",
       "id": "uninstall",
       "label": "Uninstall",
+      "shortcut": null,
       "page": "actions",
       "target": "uninstall",
       "permissions": [
@@ -88,10 +104,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "configure",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "configure",
       "label": "Save configuration",
+      "shortcut": null,
       "page": "actions",
       "target": "configure",
       "permissions": [
@@ -124,6 +144,12 @@
     "type": "object"
   },
   "input_schemas": {
+    "check": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
     "install": {
       "additionalProperties": false,
       "properties": {},
@@ -137,12 +163,6 @@
       "type": "object"
     },
     "uninstall": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
-    "check": {
       "additionalProperties": false,
       "properties": {},
       "title": "Inputs",

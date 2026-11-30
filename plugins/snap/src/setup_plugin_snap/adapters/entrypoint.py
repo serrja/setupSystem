@@ -1,18 +1,26 @@
 """Execute the verified package-owned Snap command at the native privilege boundary."""
 
-import asyncio
 import importlib
 import importlib.util
 import os
 import sys
 from pathlib import Path
 
-from setup_system_sdk.files.native_tool import verify_resource
+import anyio
+from setup_system_debian_platform.tool import verify_resource
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
 
 
 def main() -> None:
+    anyio.run(native_call, lambda io: _main(io))
+
+
+def _main(
+    io: WorkerThreadIO,
+) -> None:
     path = Path(__file__)
     verify_resource(
+        io,
         Path("/usr/lib/setup-system/libexec/platform"),
         path,
         "plugins/snap/setup_plugin_snap/adapters/entrypoint.py",
@@ -34,7 +42,7 @@ def main() -> None:
     data = sys.stdin.buffer.read(65537)
     if len(data) > 65536:
         raise ValueError("The Snap approval exceeds its bound")
-    asyncio.run(apply(ApprovedChange.model_validate_json(data).approval))
+    anyio.from_thread.run(apply, io, ApprovedChange.model_validate_json(data).approval)
 
 
 if __name__ == "__main__":

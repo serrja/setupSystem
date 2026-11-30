@@ -5,13 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 from pydantic import ConfigDict, Field, StrictBool
-from setup_system_sdk.files.account_identity import TargetUser
-from setup_system_sdk.files.contracts import ContractModel
-from setup_system_sdk.files.manifest_types import Digest, FrozenMap
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.settings import PluginSettings
-
-from setup_plugin_greeter.adapters.system_facts import FileMode, SystemSnapshot
+from setup_system_debian_platform.system_facts import FileMode, SystemSnapshot
+from setup_system_sdk.adapters.posix.account_identity import TargetUser
+from setup_system_sdk.contracts.base import ContractModel
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.constraints import Digest, FrozenMap
 
 
 class LoginConsent(ContractModel):
@@ -64,6 +62,3 @@ class Confirmation(Inputs):
     boot: str
     consent: LoginConsent
     roots: dict[str, Path]
-
-
-Settings = PluginSettings

@@ -7,3 +7,8 @@ class SnapAction(StrEnum):
     UPDATE_APPS = "update-apps"
     REMOVE_APPS = "remove-apps"
     CHECK_APPS = "check-apps"
+
+
+class SnapResource(StrEnum):
+    SNAP = "snap"
+    REVISION = "snap-revision"

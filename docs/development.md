@@ -17,8 +17,7 @@ The host gate checks formatting, lint, types, the pytest environment and the loc
 ```sh
 make build
 make check-installed
-uv build --all-packages
 make plugins-check
 ```
 
-The installed check verifies host wheel bytes, distribution metadata and CLI discovery outside the checkout. Package-owned checks run through each plugin's `ci/Makefile`. Debian archive verification needs the distribution's build tools. [Plugin authoring](plugin_authoring.md) · [Release guide](release_guide.md)
+The build checks generated plugin metadata and references, then builds each workspace wheel and source distribution. The installed check verifies host wheel bytes, distribution metadata and CLI discovery outside the checkout. Package-owned checks run through each plugin's `ci/Makefile`. Debian archive verification needs the distribution's build tools. [Plugin authoring](plugin_authoring.md) · [Release guide](release_guide.md)

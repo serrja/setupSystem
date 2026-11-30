@@ -5,14 +5,23 @@ import os
 import sys
 from pathlib import Path
 
-from setup_system_sdk.files.native_tool import verify_resource
+import anyio
+from setup_system_debian_platform.tool import verify_resource
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
 
 
 def main() -> None:
+    anyio.run(native_call, lambda io: _main(io))
+
+
+def _main(
+    io: WorkerThreadIO,
+) -> None:
     if os.geteuid() != 0:
         raise ValueError("This operation requires native administrative authorization.")
     folder = Path(__file__).parent.parent
     verify_resource(
+        io,
         Path("/usr/lib/setup-system/libexec/platform"),
         Path(__file__),
         "plugins/plymouth/setup_plugin_plymouth/adapters/entrypoint.py",
@@ -25,11 +34,12 @@ def main() -> None:
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    module = importlib.import_module(spec.name + ".plugin")
+    actions = importlib.import_module(spec.name + ".actions")
+    models = importlib.import_module(spec.name + ".models")
     raw = sys.stdin.buffer.read(262145)
     if len(raw) > 262144:
         raise ValueError("Request exceeds the native bound.")
-    module.apply_boot(module.Confirmation.model_validate_json(raw))
+    actions.apply_boot(io, models.Confirmation.model_validate_json(raw))
 
 
 if __name__ == "__main__":

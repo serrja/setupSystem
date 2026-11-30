@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from pydantic import StrictBool
-from setup_system_sdk.files.contracts import ContractModel
+from setup_system_sdk.contracts.base import ContractModel
 
 
 class ShellStatus(ContractModel):

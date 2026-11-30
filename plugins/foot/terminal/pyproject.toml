@@ -1,0 +1,14 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "setup-system-foot-terminal"
+version = "1.0.0"
+description = "Wayland terminal sessions for confirmed account actions"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = ["setup-system-sdk>=4,<5"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/setup_system_foot_terminal"]

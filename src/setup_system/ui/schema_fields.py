@@ -8,18 +8,19 @@ from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
-from setup_system_sdk.enums.errors import ErrorCode
-from setup_system_sdk.schemas.common import Values
-from setup_system_sdk.schemas.errors import Error
-from setup_system_sdk.secrets import SecretUnavailableError
+from setup_system_sdk.adapters.failure_reporting import failure_report
+from setup_system_sdk.adapters.secrets import SecretUnavailableError
+from setup_system_sdk.contracts.common import Values
+from setup_system_sdk.contracts.enums.errors import ErrorCode
+from setup_system_sdk.contracts.failures import FailureReport, OperationError
 from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, Input, Label, Select, SelectionList, Static, Switch
 
-from setup_system.errors import OperationError, normalize_failure
-from setup_system.ui.error_presenter import error_line
+from setup_system.errors import normalize_failure
+from setup_system.ui.error_presenter import ErrorPanel
 from setup_system.ui.plugin_dialogs import SecretPrompt
 
 type Choices = Callable[[str, str], Awaitable[list[str]]]
@@ -89,7 +90,7 @@ class ValueEditor(Vertical):
         self.spec = spec.resolve(definitions)
         self.nullable = any(option.type == "null" for option in spec.variants)
         self.optional_switch: Switch | None = None
-        self.error_label = Static("", markup=False, classes="field-error")
+        self.error_label = ErrorPanel(classes="field-error")
         self.label = spec.title or self.spec.title or key
         self.initial = value
         self.definitions = definitions
@@ -223,17 +224,11 @@ class ValueEditor(Vertical):
             return
         try:
             self.control.value = str(await form.save_secret(secret))
-        except OperationError as failure:
-            self.error_label.update(failure.detail.message)
-        except SecretUnavailableError:
-            self.notify(
-                "System keyring unavailable. Unlock it before saving this reference.",
-                severity="warning",
+        except (OperationError, SecretUnavailableError, ValueError, OSError) as failure:
+            detail = failure_report(
+                failure, stage="store_secret", secrets=(secret.get_secret_value(),)
             )
-        except (ValueError, OSError):
-            self.error_label.update(
-                "Could not save the keyring reference. Check operation history."
-            )
+            self.error_label.set_error(detail)
 
     @on(Button.Pressed, ".add")
     async def add(self, event: Button.Pressed) -> None:
@@ -273,7 +268,7 @@ class ValueEditor(Vertical):
         try:
             options = await self.choices(provider, query)
         except Exception as failure:
-            self.error_label.update(error_line(normalize_failure(failure, stage="choices")))
+            self.error_label.set_error(normalize_failure(failure, stage="choices"))
             return
         if isinstance(self.control, SelectionList):
             selected = self._selection(self.control)
@@ -341,7 +336,7 @@ class ValueEditor(Vertical):
                     number = int(raw) if spec.type == "integer" else float(raw)
                 except ValueError:
                     raise OperationError(
-                        Error(
+                        FailureReport(
                             code=ErrorCode.INVALID_INPUT,
                             field=(self.key,),
                             message="Enter a valid number.",
@@ -351,7 +346,7 @@ class ValueEditor(Vertical):
                     spec.maximum is not None and number > spec.maximum
                 ):
                     raise OperationError(
-                        Error(
+                        FailureReport(
                             code=ErrorCode.INVALID_INPUT,
                             field=(self.key,),
                             message="Enter a number inside the permitted range.",
@@ -416,7 +411,7 @@ class SchemaForm(Vertical):
 
     def clear_errors(self) -> None:
         for editor in self.query(ValueEditor):
-            editor.error_label.update("")
+            editor.error_label.clear_error()
 
     def show_error(self, path: tuple[str | int, ...], message: str) -> None:
         fields = self.fields

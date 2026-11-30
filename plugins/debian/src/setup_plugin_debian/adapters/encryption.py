@@ -10,14 +10,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 from pydantic import BaseModel, Field
+from setup_system_debian_platform.system_facts import EncryptionInfo, EncryptionState
 
 from setup_plugin_debian.adapters.inspection_commands import (
     InspectionRunner,
     read_query,
-    run_inspection,
     safe_absolute,
 )
-from setup_plugin_debian.adapters.system_facts import EncryptionInfo, EncryptionState
 
 FS_ENCRYPT_FL = 0x00000800
 
@@ -129,7 +128,7 @@ def _mount_encryption(mount: _Mount | None, run: InspectionRunner) -> Encryption
     )
 
 
-def filesystem_flags(path: Path, *, run: InspectionRunner = run_inspection) -> int | None:
+def filesystem_flags(path: Path, *, run: InspectionRunner) -> int | None:
     """Use the filesystem's existing userspace attribute reader; never request a key."""
     output = read_query(run, ["/usr/bin/lsattr", "-d", "--", str(path)], missing_key=True)
     if output is None:
@@ -234,7 +233,7 @@ def home_encryption(
 def validate_home_access(
     home: Path,
     *,
-    run: InspectionRunner = run_inspection,
+    run: InspectionRunner,
     home_flags: DirectoryFlags | None = None,
 ) -> EncryptionInfo:
     """Recheck encryption and directory access immediately before a user worker writes."""

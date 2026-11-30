@@ -4,24 +4,28 @@ from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 from pydantic import SecretBytes
-from setup_system_sdk.enums.operation import ActionMode, OperationState, Outcome, WorkerMethod
-from setup_system_sdk.schemas.wire import Request
-from setup_system_sdk.secrets import store_secret
-from setup_system_sdk.ui import UIContext
+from setup_system_sdk.contracts.enums.operation import (
+    ActionMode,
+    OperationState,
+    Outcome,
+    WorkerMethod,
+)
+from setup_system_sdk.contracts.failures import OperationError
+from setup_system_sdk.contracts.transport import ChoicesRequest, InspectRequest
 from textual import on, work
 from textual.app import ComposeResult
-from textual.containers import Vertical, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Select, Static
 
 from setup_system.application.authorization import AuthorizationRequest
-from setup_system.application.plugins import CatalogEntry
 from setup_system.bootstrap import Runtime
-from setup_system.errors import OperationError, normalize_failure
+from setup_system.domain.confirmation import Approval
+from setup_system.domain.releases import CatalogEntry
+from setup_system.errors import normalize_failure, with_journal_error
 from setup_system.ui.error_presenter import ErrorPanel
 from setup_system.ui.features import Feature, declared_features
 from setup_system.ui.help import Help
 from setup_system.ui.operation_state import availability
-from setup_system.ui.panels import panel_type
 from setup_system.ui.plugin_dialogs import Confirm, Prompt, SecretPrompt
 from setup_system.ui.schema_fields import SchemaForm
 
@@ -39,7 +43,7 @@ class PluginPage(VerticalScroll):
         self.services = runtime
         self.entry = entry
         self.manifest = entry.manifest
-        self.view = declared_features(self.manifest, entry.source)
+        self.view = declared_features(self.manifest, installed=entry.release is None)
         self.blocked_actions: dict[str, str] = {}
         self.reload_catalog = reload
         self.revision = ""
@@ -52,11 +56,17 @@ class PluginPage(VerticalScroll):
         if self.entry.release:
             yield Button("Review activation", id="activate")
             yield Static("Available · activation required", markup=False)
-            yield ErrorPanel("", id="result", markup=False)
+            yield ErrorPanel(id="result")
             return
         if self.view.features[Feature.HELP].supported:
             yield Button("Help", id="plugin-help", disabled=True)
-        yield Vertical(id="custom-panel")
+        if not self.entry.disabled and any(action.shortcut for action in self.manifest.actions):
+            if self.manifest.shortcut_title:
+                yield Static(self.manifest.shortcut_title, markup=False)
+            with Horizontal():
+                for action in self.manifest.actions:
+                    if action.shortcut:
+                        yield Button(action.shortcut, name=action.id, classes="action-shortcut")
         if self.view.features[Feature.PROVIDER_STATUS].supported:
             yield Static(
                 "Capabilities: " + ", ".join(cap.id for cap in self.manifest.provides),
@@ -85,20 +95,26 @@ class PluginPage(VerticalScroll):
             yield Vertical(id="input-form", classes="forms")
             yield Button("Preview", id="preview", disabled=True)
             yield Button("Cancel operation", id="cancel-operation", disabled=True)
-        yield ErrorPanel("", id="result", markup=False)
+        yield ErrorPanel(id="result")
+
+    @on(Button.Pressed, ".action-shortcut")
+    def show_shortcut(self, event: Button.Pressed) -> None:
+        event.stop()
+        if event.button.name:
+            self.query_one("#action", Select).value = event.button.name
 
     @on(Button.Pressed, "#plugin-help")
     async def help_page(self) -> None:
         try:
-            release = await self.services.plugins.active_release(self.manifest.id)
-            await self.app.push_screen(Help(release.resources))
+            topics = await self.services.plugins.guides(self.manifest.id)
+            await self.app.push_screen(Help(topics))
         except Exception as failure:
             await self._show_failure(failure, stage="help")
 
     async def choices(self, provider: str, query: str) -> list[str]:
         settings = self.query("#settings-form SchemaForm")
         reply = await self.services.plugins.query(
-            Request(
+            ChoicesRequest(
                 plugin_id=self.manifest.id,
                 method=WorkerMethod.CHOICES,
                 provider=provider,
@@ -173,36 +189,16 @@ class PluginPage(VerticalScroll):
         if self.entry.disabled or self.entry.release:
             return
         try:
-            release = await self.services.plugins.active_release(self.manifest.id)
-            kind = panel_type(
-                release.resources,
-                release.manifest,
-                release.digest,
-                self.services.plugins.startup_ui.get(self.manifest.id),
-            )
-            if kind:
-
-                def select(key: str) -> None:
-                    if self.query("#action"):
-                        self.query_one("#action", Select).value = key
-
-                await self.query_one("#custom-panel", Vertical).mount(
-                    kind(UIContext(self.manifest.id, select))
-                )
-        except (ValueError, OSError) as failure:
-            await self._show_failure(failure, stage="plugin_panel")
-        try:
             saved = await self.services.plugins.profile(self.manifest.id)
-        except OperationError as error:
-            self.query_one("#result", ErrorPanel).set_error(error.detail)
-            return
-        except ValueError as failure:
+        except (OperationError, ValueError) as failure:
             await self._show_failure(failure, stage="configuration")
             return
         self.revision = saved.revision
         if self.view.features[Feature.SETTINGS].supported:
             form = SchemaForm(self.manifest.settings_schema, saved.values, self.choices)
-            form.save_secret = lambda secret: store_secret(self.manifest.id, secret)
+            form.save_secret = lambda secret: self.services.plugins.save_secret(
+                self.manifest.id, secret
+            )
             await self.query_one("#settings-form", Vertical).mount(form)
         self.activated = True
         for status in self.query("#provider-status"):
@@ -226,7 +222,9 @@ class PluginPage(VerticalScroll):
             if not schema.get("properties"):
                 return
             form = SchemaForm(schema, {}, self.choices)
-            form.save_secret = lambda secret: store_secret(self.manifest.id, secret)
+            form.save_secret = lambda secret: self.services.plugins.save_secret(
+                self.manifest.id, secret
+            )
             await area.mount(form)
 
     async def authorize(self, request: AuthorizationRequest) -> SecretBytes | None:
@@ -245,19 +243,16 @@ class PluginPage(VerticalScroll):
         for editor in self.query(SchemaForm):
             editor.show_error(detail.field, detail.message)
         try:
-            executor = (await self.services.plugins.active_release(self.manifest.id)).executor
-        except Exception:
-            executor = None
-        try:
             await self.services.journal.emit_failure(
                 detail,
                 failure,
                 stage=stage,
                 plugin_id=self.manifest.id,
-                executor=executor,
             )
-        except Exception:
-            pass
+        except Exception as storage_error:
+            for result in self.query("#result"):
+                if isinstance(result, ErrorPanel):
+                    result.set_error(with_journal_error(detail, storage_error))
 
     @on(Button.Pressed)
     @work(exit_on_error=False)
@@ -266,6 +261,8 @@ class PluginPage(VerticalScroll):
             button = event.button.id
             plugin = self.manifest.id
             display = self.query_one("#result", ErrorPanel)
+            if button != "cancel-operation":
+                display.clear_error()
             if button == "activate" and self.entry.source and self.entry.release:
                 release = self.entry.release
                 summary = [
@@ -290,14 +287,15 @@ class PluginPage(VerticalScroll):
                         await self.services.plugins.activate(
                             release,
                             digest or release.digest,
-                            self.entry.source.parent,
                             progress,
                         )
                         entry = await self.reload_catalog(plugin)
                         if entry is not None and entry.manifest is not None:
                             self.entry = entry
                             self.manifest = entry.manifest
-                            self.view = declared_features(self.manifest, entry.source)
+                            self.view = declared_features(
+                                self.manifest, installed=entry.release is None
+                            )
                             await self.recompose()
                             await self.load_active()
                             self.query_one("#result", ErrorPanel).update(
@@ -310,10 +308,10 @@ class PluginPage(VerticalScroll):
                                 self.update_controls()
             elif button == "inspect":
                 reply = await self.services.plugins.query(
-                    Request(plugin_id=plugin, method=WorkerMethod.INSPECT)
+                    InspectRequest(plugin_id=plugin, method=WorkerMethod.INSPECT)
                 )
                 if reply.result:
-                    display.update(reply.result.message)
+                    display.show_result(reply.result)
             elif button == "save":
                 form = self.query_one("#settings-form SchemaForm", SchemaForm)
                 saved = await self.services.plugins.save(
@@ -358,7 +356,7 @@ class PluginPage(VerticalScroll):
         except Exception as failure:
             await self._show_failure(failure, stage="plugin_action")
 
-    async def review_action(self, plugin: str, display: Static) -> None:
+    async def review_action(self, plugin: str, display: ErrorPanel) -> None:
         action = self.query_one("#action", Select).value
         if not isinstance(action, str):
             return
@@ -382,6 +380,7 @@ class PluginPage(VerticalScroll):
             or not snapshot.plan.steps
         ):
             return
+        approval = Approval.capture(snapshot)
         review = [snapshot.plan.summary, *snapshot.plan.warnings]
         for step in snapshot.plan.steps:
             review.extend(
@@ -402,8 +401,8 @@ class PluginPage(VerticalScroll):
             self.state = OperationState.RUNNING
             self.update_controls()
             try:
-                result = await self.services.operations.apply(snapshot, self.authorize)
-                display.update(result.message)
+                result = await self.services.operations.apply(approval, self.authorize)
+                display.show_result(result)
             finally:
                 if self.operation == snapshot.operation_id:
                     if self.services.operations.active.get(plugin) != snapshot.operation_id:

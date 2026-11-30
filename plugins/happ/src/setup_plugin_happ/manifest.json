@@ -2,15 +2,15 @@
   "id": "happ",
   "name": "Happ",
   "author": "serrja",
-  "category": "applications",
-  "kind": "application",
-  "sdk": ">=3,<4",
-  "entry_point": "setup_plugin_happ.plugin:Plugin",
-  "version": "2.0.0",
+  "shortcut_title": null,
+  "revision": 2,
+  "sdk": "<5,>=4",
+  "entry_point": "setup_plugin_happ.definition:definition",
+  "version": "3.0.0",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
-    "user-files",
-    "root"
+    "root",
+    "user-files"
   ],
   "provides": [],
   "capabilities": [
@@ -20,10 +20,14 @@
   "dependencies": [],
   "actions": [
     {
+      "contract_version": "2",
+      "step_key": "check",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "check",
       "label": "Check Happ",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -32,10 +36,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "save-subscription",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "save-subscription",
       "label": "Save subscription details",
+      "shortcut": null,
       "page": "accounts",
       "target": "save-subscription",
       "permissions": [
@@ -46,10 +54,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "import",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "import",
       "label": "Import in Happ",
+      "shortcut": null,
       "page": "accounts",
       "target": null,
       "permissions": [],
@@ -58,10 +70,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "update-subscription",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "update-subscription",
       "label": "Refresh in Happ",
+      "shortcut": null,
       "page": "accounts",
       "target": null,
       "permissions": [],
@@ -70,10 +86,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "remove-subscription",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "remove-subscription",
       "label": "Remove in Happ",
+      "shortcut": null,
       "page": "accounts",
       "target": null,
       "permissions": [],
@@ -82,10 +102,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "export-route",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "export-route",
       "label": "Add or move a route rule",
+      "shortcut": null,
       "page": "actions",
       "target": "export-route",
       "permissions": [
@@ -96,10 +120,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "reconnect",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "reconnect",
       "label": "Reconnect in Happ",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -108,15 +136,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "install",
       "label": "Install",
+      "shortcut": null,
       "page": "actions",
       "target": "install",
       "permissions": [
@@ -127,15 +159,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "update",
       "label": "Update",
+      "shortcut": null,
       "page": "actions",
       "target": "update",
       "permissions": [
@@ -146,15 +182,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": "program",
       "id": "uninstall",
       "label": "Uninstall",
+      "shortcut": null,
       "page": "actions",
       "target": "uninstall",
       "permissions": [
@@ -165,15 +205,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "start-system-service",
       "label": "Start Happ service",
+      "shortcut": null,
       "page": "actions",
       "target": "start-system-service",
       "permissions": [
@@ -184,15 +228,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "stop-system-service",
       "label": "Stop Happ service",
+      "shortcut": null,
       "page": "actions",
       "target": "stop-system-service",
       "permissions": [
@@ -203,10 +251,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "forget-local",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "forget-local",
       "label": "Forget local subscription records",
+      "shortcut": null,
       "page": "actions",
       "target": "forget-local",
       "permissions": [
@@ -217,10 +269,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "forget-owned-files",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": "local",
       "id": "forget-owned-files",
       "label": "Forget managed subscriptions",
+      "shortcut": null,
       "page": "actions",
       "target": "forget-owned-files",
       "permissions": [
@@ -241,37 +297,7 @@
     "type": "object"
   },
   "input_schemas": {
-    "install": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
-    "update": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
-    "uninstall": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
     "check": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
-    "start-system-service": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
-    "stop-system-service": {
       "additionalProperties": false,
       "properties": {},
       "title": "Inputs",
@@ -436,37 +462,6 @@
         "subscription"
       ],
       "title": "SubscriptionID",
-      "type": "object"
-    },
-    "forget-local": {
-      "additionalProperties": false,
-      "description": "Forget the local files for one reviewed subscription.",
-      "properties": {
-        "subscription": {
-          "description": "Identify the local subscription whose settings or routes this action uses.",
-          "maxLength": 48,
-          "pattern": "^[a-z][a-z0-9_-]{0,47}$",
-          "title": "Subscription ID",
-          "type": "string",
-          "ui": {
-            "choice_provider": "subscriptions",
-            "storage": "action",
-            "secret": false,
-            "visible_when": {}
-          }
-        }
-      },
-      "required": [
-        "subscription"
-      ],
-      "title": "ForgetSubscription",
-      "type": "object"
-    },
-    "forget-owned-files": {
-      "additionalProperties": false,
-      "description": "Forget only verified local subscription and route records.",
-      "properties": {},
-      "title": "ForgetAll",
       "type": "object"
     },
     "export-route": {
@@ -637,6 +632,67 @@
         "subscription"
       ],
       "title": "SubscriptionID",
+      "type": "object"
+    },
+    "install": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "update": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "uninstall": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "start-system-service": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "stop-system-service": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "forget-local": {
+      "additionalProperties": false,
+      "description": "Forget the local files for one reviewed subscription.",
+      "properties": {
+        "subscription": {
+          "description": "Identify the local subscription whose settings or routes this action uses.",
+          "maxLength": 48,
+          "pattern": "^[a-z][a-z0-9_-]{0,47}$",
+          "title": "Subscription ID",
+          "type": "string",
+          "ui": {
+            "choice_provider": "subscriptions",
+            "storage": "action",
+            "secret": false,
+            "visible_when": {}
+          }
+        }
+      },
+      "required": [
+        "subscription"
+      ],
+      "title": "ForgetSubscription",
+      "type": "object"
+    },
+    "forget-owned-files": {
+      "additionalProperties": false,
+      "description": "Forget only verified local subscription and route records.",
+      "properties": {},
+      "title": "ForgetAll",
       "type": "object"
     }
   },

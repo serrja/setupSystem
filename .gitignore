@@ -8,6 +8,7 @@ __pycache__/
 dist/
 # Legacy local material is not part of the portable installer.
 terminal/
+!plugins/foot/terminal/
 git/config
 
 .aws
