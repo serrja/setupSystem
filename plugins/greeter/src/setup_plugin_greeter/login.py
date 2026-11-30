@@ -9,11 +9,10 @@ import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
-from setup_system_sdk.files.account_identity import TargetUser
-from setup_system_sdk.files.identity import validate_user_path
-from setup_system_sdk.processes import run_command
-
-from setup_plugin_greeter.adapters.system_facts import SystemSnapshot
+from setup_system_debian_platform.system_facts import SystemSnapshot
+from setup_system_sdk.adapters.posix.account_identity import TargetUser
+from setup_system_sdk.adapters.posix.identity import validate_user_path
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
 
 from .login_boot import manager_enabled
 from .login_files import (
@@ -39,14 +38,15 @@ class DesktopSystem:
 
     def __init__(
         self,
+        io: WorkerThreadIO,
         root: Path,
         *,
-        run: Runner = run_command,
         paths: DesktopPaths | None = None,
         owner_uid: int = 0,
     ) -> None:
         self.root = root
-        self.run = run
+        self.io = io
+        self.run: Runner = io.command
         self.paths = DesktopPaths() if paths is None else paths
         self.files = LoginFiles(self.paths, owner_uid)
 
@@ -56,8 +56,7 @@ class DesktopSystem:
         result = self.run(
             arguments,
             env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "LC_ALL": "C"},
-            discard_output=arguments[-1] != "get-default",
-            discard_stderr=True,
+            stream_output=arguments[-1] != "get-default",
             timeout=120,
             check=check,
         )
@@ -74,7 +73,9 @@ class DesktopSystem:
         *,
         snapshot: SystemSnapshot | None = None,
     ) -> DesktopPlan:
-        return plan_login(self.root, self.files, self._command, target, environment, snapshot)
+        return plan_login(
+            self.io, self.root, self.files, self._command, target, environment, snapshot
+        )
 
     def revalidate(
         self,

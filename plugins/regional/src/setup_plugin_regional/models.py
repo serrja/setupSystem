@@ -4,10 +4,9 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
-from setup_system_sdk.files.contracts import ContractModel
-from setup_system_sdk.files.manifest_types import FileMode
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.settings import PluginSettings
+from setup_system_sdk.contracts.base import ContractModel
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.constraints import FileMode
 
 RegionalKind = Literal["timezone", "locale", "keyboard"]
 
@@ -52,9 +51,6 @@ class Keyboard(Inputs):
         max_length=4,
         json_schema_extra={"ui": {"widget": "selection_list", "choice_provider": "keyboard"}},
     )
-
-
-Settings = PluginSettings
 
 
 class Confirmation(BaseModel):

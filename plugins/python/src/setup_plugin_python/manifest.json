@@ -2,11 +2,11 @@
   "id": "python",
   "name": "Python tools",
   "author": "serrja",
-  "category": "development",
-  "kind": "application",
-  "sdk": ">=3,<4",
-  "entry_point": "setup_plugin_python.plugin:Plugin",
-  "version": "2.0.0",
+  "shortcut_title": null,
+  "revision": 2,
+  "sdk": "<5,>=4",
+  "entry_point": "setup_plugin_python.definition:definition",
+  "version": "3.0.0",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
     "root",
@@ -20,10 +20,14 @@
   "dependencies": [],
   "actions": [
     {
+      "contract_version": "2",
+      "step_key": "check",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "check",
       "label": "Check tool availability",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -32,15 +36,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "install",
       "label": "Install Debian prerequisites",
+      "shortcut": null,
       "page": "actions",
       "target": "install",
       "permissions": [
@@ -51,15 +59,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "update",
       "label": "Update Debian prerequisites",
+      "shortcut": null,
       "page": "actions",
       "target": "update",
       "permissions": [
@@ -70,10 +82,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "configure",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "configure",
       "label": "Configure user tools",
+      "shortcut": null,
       "page": "actions",
       "target": "configure",
       "permissions": [
@@ -84,15 +100,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": "program",
       "id": "uninstall",
       "label": "Remove owned Debian packages",
+      "shortcut": null,
       "page": "actions",
       "target": "uninstall",
       "permissions": [
@@ -103,10 +123,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "remove-tools",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": "local",
       "id": "remove-tools",
       "label": "Remove managed tool generations",
+      "shortcut": null,
       "page": "actions",
       "target": "remove-tools",
       "permissions": [
@@ -139,6 +163,12 @@
     "type": "object"
   },
   "input_schemas": {
+    "check": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
     "install": {
       "additionalProperties": false,
       "properties": {},
@@ -151,19 +181,13 @@
       "title": "Inputs",
       "type": "object"
     },
-    "uninstall": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
-    "check": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
     "configure": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "uninstall": {
       "additionalProperties": false,
       "properties": {},
       "title": "Inputs",

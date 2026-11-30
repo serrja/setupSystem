@@ -9,9 +9,9 @@ import pwd
 import subprocess
 from pathlib import Path
 
-from setup_system_sdk.files.account_identity import TargetUser
-from setup_system_sdk.files.identity import validate_home
-from setup_system_sdk.processes import run_command
+from setup_system_sdk.adapters.posix.account_identity import TargetUser
+from setup_system_sdk.adapters.posix.identity import validate_home
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
 
 from .models import AdminAccount, AdminIntent
 
@@ -19,13 +19,12 @@ ENVIRONMENT = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C", "HOME": "/"
 DEFAULT_POLICY = "root ALL=(ALL:ALL) ALL\n%sudo ALL=(ALL:ALL) ALL\n"
 
 
-def checked_output(*argv: str, input_text: str | None = None) -> str:
+def checked_output(io: WorkerThreadIO, *argv: str, input_text: str | None = None) -> str:
     try:
-        result = run_command(
+        result = io.command(
             list(argv),
             input=input_text,
-            discard_output=argv[0] != "/usr/bin/cvtsudoers",
-            discard_stderr=True,
+            stream_output=argv[0] != "/usr/bin/cvtsudoers",
             env=ENVIRONMENT,
             timeout=20,
             check=True,
@@ -111,7 +110,9 @@ def read_account(intent: AdminIntent) -> AdminAccount:
     )
 
 
-def verify_policy() -> None:
+def verify_policy(
+    io: WorkerThreadIO,
+) -> None:
     for filename in ("sudo.conf", "nsswitch.conf"):
         path = Path("/etc") / filename
         lines = (
@@ -126,10 +127,10 @@ def verify_policy() -> None:
                 and line.partition(":")[2].split() != ["files"]
             ):
                 raise ValueError("This custom sudo policy provider needs an administrator's review")
-    checked_output("/usr/sbin/visudo", "-c", "-q")
+    checked_output(io, "/usr/sbin/visudo", "-c", "-q")
     converter = ("/usr/bin/cvtsudoers", "-c", "/dev/null", "-e", "-f", "json")
-    policy = json.loads(checked_output(*converter, "/etc/sudoers"))
-    reference = json.loads(checked_output(*converter, "-", input_text=DEFAULT_POLICY))
+    policy = json.loads(checked_output(io, *converter, "/etc/sudoers"))
+    reference = json.loads(checked_output(io, *converter, "-", input_text=DEFAULT_POLICY))
     if (
         not isinstance(policy, dict)
         or set(policy) - {"Defaults", "User_Specs"}
@@ -151,7 +152,7 @@ def verify_policy() -> None:
             raise ValueError("A sudo Defaults option requires an administrator's review")
 
 
-def verify_effective_access(account: AdminAccount) -> None:
+def verify_effective_access(io: WorkerThreadIO, account: AdminAccount) -> None:
     checked_output(
-        "/usr/bin/sudo", "-n", "-l", "-U", account.username, "-u", "root", "--", "/usr/bin/id"
+        io, "/usr/bin/sudo", "-n", "-l", "-U", account.username, "-u", "root", "--", "/usr/bin/id"
     )

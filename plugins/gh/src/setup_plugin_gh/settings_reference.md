@@ -2,6 +2,18 @@
 
 Generated from the plugin's Pydantic settings and action inputs.
 
+## 🧭 Action contracts
+
+| Action ID | Inputs | Step and version | Execution | Verification | File rollback |
+| --- | --- | --- | --- | --- | --- |
+| `check` | `Inputs` | `check/2` | Preview via `ActionServices.plan` | Returned with preview | — |
+| `status` | `Account` | `status/2` | Preview via `status_plan` | Returned with preview | — |
+| `login` | `SignIn` | `login/2` | `login` | `verify_login` | — |
+| `logout` | `Account` | `logout/2` | `logout` | `verify_logout` | — |
+| `install` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `update` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+| `uninstall` | `Inputs` | `packages/2` | Capability `system.packages` | Selected provider readback | — |
+
 ## ⚙️ Settings
 
 | Field | Description | Default | Constraints |

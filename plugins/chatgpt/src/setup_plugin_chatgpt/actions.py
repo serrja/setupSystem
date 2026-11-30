@@ -5,12 +5,12 @@ from importlib.resources import files as package_files
 from pathlib import Path
 from typing import ClassVar
 
-from setup_system_sdk.files.backend import NativeBackend
+from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_chatgpt.enums import PluginAction
 
 
-class PluginActions(NativeBackend):
+class PluginActions(ActionServices):
     executable = "/usr/bin/chatgpt"
 
     package_folder = Path(str(package_files("setup_plugin_chatgpt").joinpath("resources")))

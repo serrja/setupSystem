@@ -2,11 +2,11 @@
   "id": "snap",
   "name": "Snap",
   "author": "serrja",
-  "category": "system",
-  "kind": "system",
-  "sdk": ">=3,<4",
-  "entry_point": "setup_plugin_snap.plugin:Plugin",
-  "version": "2.0.0",
+  "shortcut_title": null,
+  "revision": 2,
+  "sdk": "<5,>=4",
+  "entry_point": "setup_plugin_snap.definition:definition",
+  "version": "3.0.0",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
     "root"
@@ -20,15 +20,19 @@
   "dependencies": [],
   "actions": [
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "install",
       "label": "Install snapd",
+      "shortcut": null,
       "page": "actions",
       "target": "install",
       "permissions": [
@@ -39,15 +43,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "update",
       "label": "Update snapd",
+      "shortcut": null,
       "page": "actions",
       "target": "update",
       "permissions": [
@@ -58,15 +66,19 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": "program",
       "id": "uninstall",
       "label": "Remove snapd",
+      "shortcut": null,
       "page": "actions",
       "target": "uninstall",
       "permissions": [
@@ -77,10 +89,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "check",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "check",
       "label": "Check Snap runtime",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -89,10 +105,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "list-installed",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "list-installed",
       "label": "List installed revisions",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -101,15 +121,19 @@
       "description": "Read all installed revisions from the local snapd daemon."
     },
     {
+      "contract_version": "2",
+      "step_key": "packages",
+      "delegate": "system.packages",
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         }
       ],
       "cleanup_phase": null,
       "id": "start-system-service",
       "label": "Start Snap service",
+      "shortcut": null,
       "page": "actions",
       "target": "start-system-service",
       "permissions": [
@@ -120,10 +144,13 @@
       "description": "Start the installed system snapd.service."
     },
     {
+      "contract_version": "2",
+      "step_key": "install-apps",
+      "delegate": null,
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         },
         {
           "id": "system.platform",
@@ -133,6 +160,7 @@
       "cleanup_phase": null,
       "id": "install-apps",
       "label": "Install applications",
+      "shortcut": null,
       "page": "actions",
       "target": "install-apps",
       "permissions": [
@@ -143,10 +171,13 @@
       "description": "Install selected strict Store revisions."
     },
     {
+      "contract_version": "2",
+      "step_key": "update-apps",
+      "delegate": null,
       "requires": [
         {
           "id": "system.packages",
-          "version": ">=1,<2"
+          "version": ">=2,<3"
         },
         {
           "id": "system.platform",
@@ -156,6 +187,7 @@
       "cleanup_phase": null,
       "id": "update-apps",
       "label": "Update applications",
+      "shortcut": null,
       "page": "actions",
       "target": "update-apps",
       "permissions": [
@@ -166,6 +198,9 @@
       "description": "Refresh selected installed applications to reviewed stable revisions."
     },
     {
+      "contract_version": "2",
+      "step_key": "remove-apps",
+      "delegate": null,
       "requires": [
         {
           "id": "system.platform",
@@ -175,6 +210,7 @@
       "cleanup_phase": null,
       "id": "remove-apps",
       "label": "Remove applications",
+      "shortcut": null,
       "page": "actions",
       "target": "remove-apps",
       "permissions": [
@@ -185,6 +221,9 @@
       "description": "Save and verify data snapshots before removing the selected snaps."
     },
     {
+      "contract_version": "2",
+      "step_key": "check-apps",
+      "delegate": null,
       "requires": [
         {
           "id": "system.platform",
@@ -194,6 +233,7 @@
       "cleanup_phase": null,
       "id": "check-apps",
       "label": "Check applications",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -236,13 +276,13 @@
       "title": "Inputs",
       "type": "object"
     },
-    "start-system-service": {
+    "list-installed": {
       "additionalProperties": false,
       "properties": {},
       "title": "Inputs",
       "type": "object"
     },
-    "list-installed": {
+    "start-system-service": {
       "additionalProperties": false,
       "properties": {},
       "title": "Inputs",

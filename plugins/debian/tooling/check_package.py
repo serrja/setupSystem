@@ -7,10 +7,37 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
-from verify_native import verify
+
+def verify_executor_records(package: Path) -> None:
+    """Load the shipped descriptors with the installed native runtime, without calling a handler."""
+    from importlib.metadata import EntryPoint
+
+    from setup_system_sdk.contracts.native_execution import TrustedExecution
+    from setup_system_sdk.runtime.worker import load_backend
+
+    catalog = package / "usr/lib/setup-system/plugin_catalog"
+    records = package / "etc/setup-system/executors"
+    for path in sorted(records.glob("*.json")):
+        trust = TrustedExecution.model_validate_json(path.read_bytes())
+        _, manifest = load_backend(trust.plugin_id)
+        document = (catalog / (trust.plugin_id + ".json")).read_bytes()
+        if (
+            manifest.entry_point != trust.definition
+            or manifest.version != trust.version
+            or hashlib.sha256(document).hexdigest() != trust.release_digest
+            or path.stem != trust.plugin_id
+        ):
+            raise ValueError(f"Installed native executor differs from {path.name}")
+        if trust.implementation:
+            handler = EntryPoint(
+                name=trust.plugin_id, value=trust.implementation.entry_point, group="native"
+            ).load()
+            if not callable(handler):
+                raise ValueError(f"Native entry point in {path.name} is not callable")
 
 
 def verify_locked_runtime(archive: Path, stage: Path) -> None:
@@ -22,21 +49,40 @@ def verify_locked_runtime(archive: Path, stage: Path) -> None:
     subprocess.run(["dpkg-deb", "--extract", str(archive), str(package)], check=True)
     assets = package / "usr/lib/setup-system/runtime"
     bundled_uv = assets / "uv" / architecture / "uv"
-    subprocess.run(["uv", "python", "install", "3.13"], check=True)
-    interpreter = subprocess.check_output(["uv", "python", "find", "3.13"], text=True).strip()
+    discovery = ["uv", "python", "find", "--no-project", "3.13"]
+    candidate = subprocess.run(discovery, capture_output=True, text=True)
+    if candidate.returncode == 0:
+        interpreter = candidate.stdout.strip()
+    else:
+        private = {**os.environ, "UV_PYTHON_INSTALL_DIR": str(stage / "interpreters")}
+        subprocess.run(["uv", "python", "install", "--no-bin", "3.13"], env=private, check=True)
+        interpreter = subprocess.check_output(discovery, text=True, env=private).strip()
     environment = {
         "HOME": str(stage),
+        "TMPDIR": str(stage),
         "PATH": "/usr/bin:/bin",
         "UV_NO_CONFIG": "1",
+        "UV_NO_CACHE": "1",
         "UV_PYTHON_DOWNLOADS": "never",
         "UV_NO_PROGRESS": "1",
     }
+    wrapper = (package / "usr/bin/setup-system").read_text().splitlines()
+    env_name = "SETUP_SYSTEM_NATIVE_EXECUTOR_DIRECTORY"
+    record_directory = "/etc/setup-system/executors"
+    if f"export {env_name}={record_directory}" not in wrapper:
+        raise ValueError("The installed Debian wrapper does not select the packaged executor store")
+    environment[env_name] = record_directory
     for role, imports in (
-        ("host", "import setup_system, setup_system_sdk, sqlalchemy, alembic"),
+        (
+            "host",
+            "import setup_system, setup_system_sdk, sqlalchemy, alembic; "
+            "from setup_system.configuration.settings import Settings; "
+            f"assert str(Settings().native_executor_directory) == {record_directory!r}",
+        ),
         (
             "native",
             "import ansible, pexpect; "
-            "from setup_system_sdk.worker import load_backend; "
+            "from setup_system_sdk.runtime.worker import load_backend; "
             "[load_backend(name) for name in "
             "('administration', 'debian', 'greeter', 'plymouth', 'regional', 'snap')]",
         ),
@@ -85,6 +131,20 @@ def verify_locked_runtime(archive: Path, stage: Path) -> None:
             check=True,
             env=environment,
         )
+        if role == "native":
+            subprocess.run(
+                [
+                    str(target / "bin/python"),
+                    "-I",
+                    "-B",
+                    str(Path(__file__).resolve()),
+                    "--verify-executors",
+                    str(package),
+                ],
+                check=True,
+                env=environment,
+            )
+        shutil.rmtree(target)
     catalog = package / "usr/lib/setup-system/plugin_catalog"
     for descriptor in sorted(catalog.glob("*.json")):
         releases = json.loads(descriptor.read_bytes())["releases"]
@@ -144,7 +204,8 @@ def verify_locked_runtime(archive: Path, stage: Path) -> None:
                 "-I",
                 "-B",
                 "-c",
-                f"from setup_system_sdk.worker import load_backend; load_backend({plugin!r})",
+                "from setup_system_sdk.runtime.worker import load_backend; "
+                f"load_backend({plugin!r})",
             ],
             check=True,
             env=environment,
@@ -153,6 +214,8 @@ def verify_locked_runtime(archive: Path, stage: Path) -> None:
 
 
 def main() -> None:
+    from verify_native import verify
+
     plugin = Path(__file__).resolve().parents[1]
     root = plugin.parents[1]
     with tempfile.TemporaryDirectory() as temporary:
@@ -207,6 +270,8 @@ def main() -> None:
             cwd=plugin,
             env={**os.environ, "SOURCE_DATE_EPOCH": "1"},
         )
+        shutil.rmtree(catalog)
+        shutil.rmtree(dist)
         (archive,) = output.glob("*.deb")
         verify(archive)
         verify_locked_runtime(archive, stage)
@@ -218,4 +283,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--verify-executors":
+        verify_executor_records(Path(sys.argv[2]))
+    else:
+        main()

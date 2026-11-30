@@ -1,9 +1,7 @@
 """Read the installed workstation guides without opening a browser."""
 
-from pathlib import Path
 from typing import ClassVar
 
-import aiofiles
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import BindingType
@@ -17,9 +15,9 @@ TOPICS = {"help": "Plugin help", "settings_reference": "Settings reference"}
 class Help(ModalScreen[None]):
     BINDINGS: ClassVar[list[BindingType]] = [("escape", "close", "Close")]
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, topics: dict[str, str]) -> None:
         super().__init__()
-        self.directory = directory
+        self.topics = topics
 
     def compose(self) -> ComposeResult:
         yield Select(
@@ -42,11 +40,7 @@ class Help(ModalScreen[None]):
         if not self.app.is_running or not self.is_active:
             return
         markdown = self.query_one(Markdown)
-        try:
-            async with aiofiles.open(self.directory / (key + ".md"), encoding="utf-8") as src:
-                content = await src.read()
-        except (OSError, UnicodeError):
-            content = "The local guide is unavailable. Check the installed package."
+        content = self.topics[key]
         if self.app.is_running and self.is_active and markdown.is_attached:
             await markdown.update(content)
 

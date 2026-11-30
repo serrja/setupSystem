@@ -9,11 +9,12 @@ from typing import Annotated
 import httpx
 import yaml
 from pydantic import BaseModel, Field
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.files.backend import command
-from setup_system_sdk.files.user_storage import inside_home, private_directory
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.operation import Plan, Result
+from setup_system_sdk.adapters.posix.commands import command
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.operations import Plan, Result
+from setup_system_sdk.operations.files.user_storage import inside_home, private_directory
 from yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEvent
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
@@ -122,9 +123,9 @@ def local_names(host: str) -> list[str]:
         raise ValueError("Cannot safely inspect the local GitHub CLI account inventory") from None
 
 
-def observed_names(host: str) -> list[str] | None:
+def observed_names(io: WorkerThreadIO, host: str) -> list[str] | None:
     names = local_names(host)
-    rc, text = command(GH, "auth", "status", "--help", capture=True)
+    rc, text = command(io, GH, "auth", "status", "--help", capture=True, accepted=(0, 1, 4))
     if rc:
         return None
     flags = text.split()
@@ -133,18 +134,39 @@ def observed_names(host: str) -> list[str] | None:
     argv = [GH, "auth", "status", "--hostname", host]
     if "--no-refresh" in flags:
         argv.append("--no-refresh")
-    rc, listed = command(*argv, "--json", "hosts", "--jq", ".hosts[][] | .login", capture=True)
+    rc, listed = command(
+        io,
+        *argv,
+        "--json",
+        "hosts",
+        "--jq",
+        ".hosts[][] | .login",
+        capture=True,
+        accepted=(0, 1, 4),
+    )
     return names if not rc and sorted(listed.splitlines()) == names else None
 
 
-def selector_supported() -> bool:
-    rc, text = command(GH, "auth", "logout", "--help", capture=True)
+def selector_supported(
+    io: WorkerThreadIO,
+) -> bool:
+    rc, text = command(io, GH, "auth", "logout", "--help", capture=True)
     return rc == 0 and {"--hostname", "--user"} <= set(text.split())
 
 
-def named_account(inputs: Selection) -> bool:
+def named_account(io: WorkerThreadIO, inputs: Selection) -> bool:
     rc, token = command(
-        GH, "auth", "token", "--hostname", inputs.host, "--user", inputs.account, capture=True
+        io,
+        GH,
+        "auth",
+        "token",
+        "--hostname",
+        inputs.host,
+        "--user",
+        inputs.account,
+        capture=True,
+        accepted=(0, 1, 4),
+        private_stdout=True,
     )
     if rc or not token.strip() or not token.strip().isascii():
         return False
@@ -165,22 +187,42 @@ def named_account(inputs: Selection) -> bool:
     return Identity.model_validate_json(content).login.casefold() == inputs.account.casefold()
 
 
-def authenticated(inputs: Selection) -> bool:
+def authenticated(io: WorkerThreadIO, inputs: Selection) -> bool:
     try:
         rc, active = command(
-            GH, "api", "--hostname", inputs.host, "user", "--jq", ".login", capture=True
+            io,
+            GH,
+            "api",
+            "--hostname",
+            inputs.host,
+            "user",
+            "--jq",
+            ".login",
+            capture=True,
+            accepted=(0, 1, 4),
         )
         if rc == 0 and active.strip().casefold() == inputs.account.casefold():
             return True
         # Obtain the inactive account through the CLI without switching the active user.
-        return named_account(inputs)
+        return named_account(io, inputs)
     except (ValueError, OSError, httpx.HTTPError):
         return False
 
 
-def online(host: str, names: list[str]) -> bool:
+def online(io: WorkerThreadIO, host: str, names: list[str]) -> bool:
     if names:
-        rc, login = command(GH, "api", "--hostname", host, "user", "--jq", ".login", capture=True)
+        rc, login = command(
+            io,
+            GH,
+            "api",
+            "--hostname",
+            host,
+            "user",
+            "--jq",
+            ".login",
+            capture=True,
+            accepted=(0, 1, 4),
+        )
         return rc == 0 and login.strip().casefold() in {name.casefold() for name in names}
     # After the last local sign-out there is no credential left for gh api.
     base = "https://api.github.com" if host == "github.com" else f"https://{host}/api/v3"
@@ -196,26 +238,26 @@ def selected_name(names: list[str], inputs: Selection) -> str | None:
     return next((name for name in names if name.casefold() == inputs.account.casefold()), None)
 
 
-def prepare(inputs: Selection, *, logout: bool) -> Plan:
-    names = observed_names(inputs.host)
+def prepare(io: WorkerThreadIO, inputs: Selection, *, logout: bool) -> Plan:
+    names = observed_names(io, inputs.host)
     if names is None:
         return Plan(
             outcome=Outcome.NEEDS_USER_ACTION, summary="Recheck the native GitHub account inventory"
         )
     selected = selected_name(names, inputs)
     if not selected:
-        if logout and online(inputs.host, names):
+        if logout and online(io, inputs.host, names):
             return Plan(outcome=Outcome.NO_CHANGES, summary="The selected local account is absent")
         return Plan(
             outcome=Outcome.NEEDS_USER_ACTION, summary="Check account selection and host access"
         )
-    if logout and not selector_supported():
+    if logout and not selector_supported(io):
         return Plan(
             outcome=Outcome.NEEDS_USER_ACTION,
             summary="Install a GitHub CLI release with gh auth logout --hostname and --user "
             f"to remove only {selected} on {inputs.host}.",
         )
-    if not authenticated(inputs.model_copy(update={"account": selected})):
+    if not authenticated(io, inputs.model_copy(update={"account": selected})):
         return Plan(
             outcome=Outcome.NEEDS_USER_ACTION,
             summary="Selected account authentication could not be verified",
@@ -231,15 +273,15 @@ def prepare(inputs: Selection, *, logout: bool) -> Plan:
     )
 
 
-def verify_logout(inputs: Selection) -> Result:
-    names = observed_names(inputs.host)
+def verify_logout(io: WorkerThreadIO, inputs: Selection) -> Result:
+    names = observed_names(io, inputs.host)
     if names is None:
         return Result(
             outcome=Outcome.NEEDS_USER_ACTION, message="Recheck the native GitHub account inventory"
         )
     if selected_name(names, inputs):
         return Result(outcome=Outcome.PARTIAL, message="The selected account is still configured")
-    if not online(inputs.host, names):
+    if not online(io, inputs.host, names):
         return Result(
             outcome=Outcome.NEEDS_USER_ACTION,
             message="The account is locally absent. Recheck GitHub host access.",

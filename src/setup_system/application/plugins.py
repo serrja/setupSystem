@@ -1,45 +1,44 @@
 """Catalog, settings and generation lifecycle for user-selected plugins."""
 
 from collections.abc import Awaitable, Callable
-from functools import partial
-from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import anyio
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
-from setup_system_sdk.blocking import run_sync
-from setup_system_sdk.downloads import DownloadClient
-from setup_system_sdk.enums.errors import ErrorCode
-from setup_system_sdk.enums.operation import WorkerMethod
-from setup_system_sdk.files.generations import bounded_file
-from setup_system_sdk.manifests import Manifest
-from setup_system_sdk.schemas.common import Values
-from setup_system_sdk.schemas.errors import Error
-from setup_system_sdk.schemas.wire import Reply, Request
+from pydantic import SecretStr
+from setup_system_sdk.adapters.blocking import run_sync
+from setup_system_sdk.contracts.common import Values
+from setup_system_sdk.contracts.enums.errors import ErrorCode
+from setup_system_sdk.contracts.enums.operation import WorkerMethod
+from setup_system_sdk.contracts.failures import FailureReport, OperationError
+from setup_system_sdk.contracts.manifests import Manifest
+from setup_system_sdk.contracts.transport import (
+    ReplyBody,
+    SettingsRequest,
+    ValidateRequest,
+)
 
+from setup_system.application.ports.plugins import (
+    AcquireLocks,
+    FailureJournal,
+    PluginRegistry,
+    ProfileStore,
+    ReleaseCatalog,
+    WorkerClient,
+)
+from setup_system.application.ports.storage import UnitOfWork
 from setup_system.application.providers import ProviderBroker
 from setup_system.application.recovery import retained_for_recovery
-from setup_system.configuration.profiles import SavedValues, SettingsStore
-from setup_system.errors import OperationError, normalize_failure
-from setup_system.infrastructure.database.uow import UnitOfWork
-from setup_system.infrastructure.locks import acquire
-from setup_system.infrastructure.plugins.discovery import (
-    RELEASE_BYTES,
-    Release,
-    TrustPolicy,
-    entry_point_catalog,
-    preview_link,
-    release_catalog,
+from setup_system.application.settings_upgrade import ProfileUpgrade
+from setup_system.domain.releases import (
+    Activation,
+    CatalogEntry,
+    PluginUnavailableError,
+    SelectedRelease,
 )
-from setup_system.infrastructure.plugins.discovery import (
-    CatalogEntry as CatalogEntry,
-)
-from setup_system.infrastructure.plugins.environments import Activation, install_release, installed
-from setup_system.infrastructure.plugins.lifecycle import removable, retire, toggle
-from setup_system.infrastructure.plugins.registry import PluginRegistry
-from setup_system.infrastructure.plugins.workers import WorkerClient
-from setup_system.journal import Journal
+from setup_system.domain.settings import SavedValues
+from setup_system.errors import normalize_failure, with_journal_error
 
 
 def accepts_previous_requests(previous: Values, candidate: Values) -> bool:
@@ -79,13 +78,11 @@ class PluginService:
         registry: PluginRegistry,
         broker: ProviderBroker,
         workers: WorkerClient,
-        store: SettingsStore,
+        store: ProfileStore,
         uow: UnitOfWork,
-        locks: Path,
-        client: DownloadClient,
-        policy: TrustPolicy,
-        catalogs: tuple[Path, ...] = (),
-        journal: Journal | None = None,
+        locks: AcquireLocks,
+        releases: ReleaseCatalog,
+        journal: FailureJournal | None = None,
     ) -> None:
         self.registry = registry
         self.broker = broker
@@ -93,11 +90,16 @@ class PluginService:
         self.store = store
         self.uow = uow
         self.locks = locks
-        self.client = client
-        self.policy = policy
-        self.catalogs = catalogs
+        self.releases = releases
         self.journal = journal
-        self.startup_ui: dict[str, str] = {}
+
+    async def save_secret(self, plugin: str, secret: SecretStr) -> UUID:
+        return await self.store.save_secret(plugin, secret)
+
+    async def guides(self, plugin: str) -> dict[str, str]:
+        release = await self.active_release(plugin)
+        with self.registry.leases({release.executor}):
+            return await run_sync(self.releases.guides, release)
 
     async def active_release(self, plugin: str) -> Activation:
         return await anyio.to_thread.run_sync(self.registry.resolve, plugin)
@@ -113,7 +115,7 @@ class PluginService:
             for requirement in action.requires:
                 try:
                     await run_sync(self.registry.provider, requirement)
-                except ValueError:
+                except PluginUnavailableError as missing_release:
                     compatible = sorted(
                         row.manifest.id
                         for row in candidates
@@ -131,35 +133,16 @@ class PluginService:
                         if compatible
                         else " Add a compatible provider release."
                     )
-                    missing.append("Requires " + requirement.id + "." + suggestion)
+                    missing.append(str(missing_release) + suggestion)
             if missing:
                 blocked[action.id] = " ".join(missing)
         return blocked
 
     async def catalog(self) -> tuple[CatalogEntry, ...]:
-        releases = await run_sync(release_catalog, self.catalogs)
-        release_ids = {e.manifest.id for e in releases if e.manifest}
-        packaged = (
-            *releases,
-            *(
-                e
-                for e in await run_sync(entry_point_catalog)
-                if not e.manifest or e.manifest.id not in release_ids
-            ),
-        )
-        selected = await anyio.to_thread.run_sync(installed, self.registry.root)
-        selected_ids = {e.manifest.id for e in selected if e.manifest}
-        return (
-            *selected,
-            *(e for e in packaged if not e.manifest or e.manifest.id not in selected_ids),
-        )
+        return await run_sync(self.releases.entries)
 
-    async def preview_release(self, url: str) -> Release:
-        if Path(url).is_absolute():
-            release = Release(await run_sync(bounded_file, Path(url), RELEASE_BYTES))
-            await run_sync(release.selected)
-            return release
-        return await preview_link(url, self.policy, self.client)
+    async def preview_release(self, url: str) -> SelectedRelease:
+        return await self.releases.preview(url)
 
     async def _require_idle(self, plugin: str, *, removing: bool = False) -> set[str]:
         async with self.uow.read() as repos:
@@ -180,7 +163,7 @@ class PluginService:
         offered = {c.id: c for c in candidate.provides}
         installed_consumers = {
             item.manifest.id: item.manifest
-            for item in installed(self.registry.root)
+            for item in self.releases.installed()
             if item.manifest and not item.reason
         }
         for consumer in dependents:
@@ -203,14 +186,15 @@ class PluginService:
 
     async def activate(
         self,
-        release: Release,
+        release: SelectedRelease,
         approved_digest: str,
-        wheelhouse: Path | None = None,
         progress: Callable[[str], Awaitable[None]] | None = None,
+        *,
+        upgrade_settings: bool = False,
     ) -> Activation:
         if release.digest != approved_digest:
             raise OperationError(
-                Error(
+                FailureReport(
                     code=ErrorCode.INTEGRITY_MISMATCH,
                     message="The selected release differs from its approved SHA-256 digest.",
                     hint="Review the release descriptor and enter its verified digest again.",
@@ -218,15 +202,21 @@ class PluginService:
             )
         plugin = release.manifest.id
 
+        prepared: ProfileUpgrade | None = None
+
         async def validate(candidate: Activation) -> None:
-            saved = await self._profile(candidate, persist=False)
+            nonlocal prepared
+            if upgrade_settings:
+                prepared = await ProfileUpgrade.prepare(candidate, self.store, self.workers)
+                return
+            saved = await self._profile(candidate)
             await self.workers.call(
                 candidate,
-                Request(method=WorkerMethod.VALIDATE, plugin_id=plugin, saved=saved.values),
+                ValidateRequest(method=WorkerMethod.VALIDATE, plugin_id=plugin, saved=saved.values),
             )
 
         try:
-            async with acquire(self.locks, ["plugin/" + plugin], wait=False):
+            async with self.locks(["plugin/" + plugin], wait=False):
                 if progress:
                     await progress("Checking plugin activation prerequisites.")
                 try:
@@ -234,25 +224,22 @@ class PluginService:
                     await run_sync(self._check_contracts, release.manifest, dependents)
                 except ValueError as failure:
                     raise OperationError(
-                        Error(
+                        FailureReport(
                             code=ErrorCode.CONFLICT,
                             message="Operations or dependent contracts block this plugin update.",
                             hint="Finish pending operations and review the provider compatibility.",
                         )
                     ) from failure
-                state = await install_release(
-                    release,
-                    policy=self.policy.model_copy(
-                        update={"digests": self.policy.digests | {approved_digest}}
-                    ),
-                    env_root=self.registry.root,
-                    wheelhouse=wheelhouse,
-                    validate_settings=validate,
-                    client=self.client,
-                    progress=progress,
-                )
+                state = await self.releases.install(release, approved_digest, validate, progress)
                 try:
-                    await self._profile(state, persist=True)
+                    if upgrade_settings:
+                        # An already active release may bypass environment construction.
+                        prepared = prepared or await ProfileUpgrade.prepare(
+                            state, self.store, self.workers
+                        )
+                        await prepared.publish(plugin, self.store)
+                    else:
+                        await self._profile(state)
                 except Exception as failure:
                     try:
                         published = await run_sync(self.registry.resolve, plugin)
@@ -260,14 +247,14 @@ class PluginService:
                         published = None
                     if published is None or published.executor != state.executor:
                         raise OperationError(
-                            Error(
+                            FailureReport(
                                 code=ErrorCode.UNKNOWN_OUTCOME,
                                 message="Plugin publication needs a release readback.",
                                 hint="Inspect the active release before retrying activation.",
                             )
                         ) from failure
                     raise OperationError(
-                        Error(
+                        FailureReport(
                             code=ErrorCode.CONFIGURATION_INVALID,
                             message="The release is active, but its saved settings are not ready.",
                             hint="Review the plugin settings, then retry the same release.",
@@ -283,67 +270,68 @@ class PluginService:
                     await self.journal.emit_failure(
                         detail, failure, stage="activation", plugin_id=plugin
                     )
-                except Exception:
-                    pass
-            raise OperationError(detail) from None
+                except (ValueError, OSError) as storage_failure:
+                    detail = with_journal_error(detail, storage_failure)
+            raise OperationError(detail) from failure
 
-    async def _profile(self, release: Activation, *, persist: bool) -> SavedValues:
+    async def _profile(self, release: Activation) -> SavedValues:
         plugin = release.manifest.id
         saved = await self.store.read(plugin)
         version = release.manifest.settings_version
-        if saved.version == version or saved.revision.endswith(":absent"):
-            return saved
-        reply = await self.workers.call(
-            release,
-            Request(
-                method=WorkerMethod.MIGRATE,
-                plugin_id=plugin,
-                saved=saved.values,
-                settings_version=saved.version,
-            ),
-        )
-        if persist:
-            return await self.store.write(plugin, reply.settings, version, saved.revision)
-        return SavedValues(reply.settings, saved.revision, version)
+        if saved.version != version and not saved.revision.endswith(":absent"):
+            raise OperationError(
+                FailureReport(
+                    code=ErrorCode.CONFIGURATION_INVALID,
+                    stage="validate_settings",
+                    plugin_id=plugin,
+                    message=f"{plugin} requires settings schema {version}. The saved profile uses "
+                    f"schema {saved.version}.",
+                    hint=f"Run setup-system migrate-settings {plugin} with the reviewed release. "
+                    "Restore a compatible backup if the release declares no converter.",
+                )
+            )
+        return saved
+
+    async def upgrade_profile(self, plugin: str) -> SavedValues:
+        async with self.locks(["plugin/" + plugin], wait=False):
+            await self._require_idle(plugin)
+            release = await self.active_release(plugin)
+            with self.registry.leases({release.executor}):
+                prepared = await ProfileUpgrade.prepare(release, self.store, self.workers)
+                return await prepared.publish(plugin, self.store)
 
     async def profile(self, plugin: str) -> SavedValues:
         release = await self.active_release(plugin)
         with self.registry.leases({release.executor}):
-            return await self._profile(release, persist=False)
+            return await self._profile(release)
 
     async def enable(self, plugin: str, enabled: bool) -> None:
-        async with acquire(self.locks, ["plugin/" + plugin], wait=False):
+        async with self.locks(["plugin/" + plugin], wait=False):
             await self._require_idle(plugin, removing=not enabled)
-            await anyio.to_thread.run_sync(
-                partial(toggle, self.registry.root, plugin, enable=enabled)
-            )
+            await anyio.to_thread.run_sync(self.releases.enable, plugin, enabled)
 
     async def removal_files(self, plugin: str) -> tuple[str, ...]:
-        return await anyio.to_thread.run_sync(removable, self.registry.root, plugin)
+        return await anyio.to_thread.run_sync(self.releases.removal_files, plugin)
 
     async def remove(self, plugin: str, files: tuple[str, ...]) -> None:
-        async with acquire(self.locks, ["plugin/" + plugin], wait=False):
+        async with self.locks(["plugin/" + plugin], wait=False):
             await self._require_idle(plugin, removing=True)
             if await retained_for_recovery(self.uow, plugin, self.registry):
                 raise ValueError("An operation still requires this plugin for recovery")
-            await anyio.to_thread.run_sync(retire, self.registry.root, plugin, files)
+            await anyio.to_thread.run_sync(self.releases.remove, plugin, files)
 
-    async def query(self, request: Request) -> Reply:
+    async def query[R: ReplyBody](self, request: SettingsRequest[R]) -> R:
         release = await anyio.to_thread.run_sync(self.registry.resolve, request.plugin_id)
-        saved = await self.profile(request.plugin_id)
+        saved = await self._profile(release)
         key = request.operation_id or uuid4()
-        requirements = {
-            r
-            for action in release.manifest.actions
-            if request.action_id is None or request.action_id == action.id
-            for r in action.requires
-        }
+        requirements = {r for action in release.manifest.actions for r in action.requires}
         providers = {}
+        unavailable = {}
         for requirement in requirements:
             try:
                 providers[requirement.id] = await run_sync(self.registry.provider, requirement)
-            except ValueError:
-                continue
+            except PluginUnavailableError as error:
+                unavailable[requirement.id] = error
         async with self.uow.read() as repositories:
             holdings = tuple(await repositories.resources.list_holdings(request.plugin_id))
         return await self.workers.call(
@@ -351,12 +339,13 @@ class PluginService:
             request.model_copy(
                 update={"saved": saved.values, "operation_id": key, "holdings": holdings}
             ),
-            route=self.broker.route(key, providers, [], holdings),
+            route=self.broker.route(key, providers, [], holdings, unavailable=unavailable),
         )
 
     async def save(self, plugin: str, values: Values, revision: str) -> SavedValues:
         release = await anyio.to_thread.run_sync(self.registry.resolve, plugin)
+        await self._profile(release)
         await self.workers.call(
-            release, Request(method=WorkerMethod.VALIDATE, plugin_id=plugin, saved=values)
+            release, ValidateRequest(method=WorkerMethod.VALIDATE, plugin_id=plugin, saved=values)
         )
         return await self.store.write(plugin, values, release.manifest.settings_version, revision)

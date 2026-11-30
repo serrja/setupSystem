@@ -5,9 +5,11 @@ import stat
 from pathlib import Path
 from typing import Literal
 
+import anyio
 import httpx
 from pydantic import BaseModel, Field, JsonValue
-from setup_system_sdk.files.native_tool import verify_resource
+from setup_system_debian_platform.tool import verify_resource
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
 
 SOCKET = Path("/run/snapd.socket")
 
@@ -36,8 +38,9 @@ def require_empty() -> None:
                 raise ValueError("Retain snapd while snaps, snapshots or active changes exist.")
 
 
-if __name__ == "__main__":
+def entry(io: WorkerThreadIO) -> None:
     verify_resource(
+        io,
         Path("/usr/lib/setup-system/libexec/platform"),
         Path(__file__),
         "plugins/snap/setup_plugin_snap/adapters/removal_guard.py",
@@ -45,3 +48,7 @@ if __name__ == "__main__":
     if os.geteuid() != 0:
         raise SystemExit(2)
     require_empty()
+
+
+if __name__ == "__main__":
+    anyio.run(native_call, entry)

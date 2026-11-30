@@ -2,14 +2,15 @@
 
 from collections.abc import Sequence
 
-from setup_system_sdk.enums.lifecycle import LifecycleAction
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.operations import Snapshot
-from setup_system_sdk.resources import Resource
+from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.resources import Resource
 from sqlalchemy import delete, insert, select, tuple_, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from setup_system.domain.confirmation import Approval
+from setup_system.domain.confirmation import ConfirmedSnapshot as Snapshot
 from setup_system.domain.operations import (
     UNFINISHED,
     ChangePhase,
@@ -28,6 +29,7 @@ from setup_system.infrastructure.database.models import (
     Requirement,
     Reservation,
     Rollback,
+    UnpublishedAttempt,
 )
 
 
@@ -43,6 +45,7 @@ class OperationRepository:
         self.session = session
 
     async def create(self, snapshot: Snapshot) -> None:
+        approval = Approval.capture(snapshot)
         key = str(snapshot.operation_id)
         await self.session.execute(
             insert(Operation).values(
@@ -54,7 +57,9 @@ class OperationRepository:
             )
         )
         await self.session.execute(
-            insert(Confirmation).values(operation=key, snapshot=snapshot.model_dump_json())
+            insert(Confirmation).values(
+                operation=key, snapshot=approval.payload.decode(), approval_sha256=approval.sha256
+            )
         )
         if snapshot.plan.steps:
             await self.session.execute(
@@ -91,11 +96,11 @@ class OperationRepository:
         )
 
     async def snapshot(self, key: str) -> str:
-        return (
-            await self.session.execute(
-                select(Confirmation.snapshot).where(Confirmation.operation == key)
-            )
-        ).scalar_one()
+        row = await self.confirmation(key)
+        if row is None or row.approval_sha256 is None:
+            raise ValueError("This operation needs its original approval and retained runtime")
+        Approval(payload=row.snapshot.encode(), sha256=row.approval_sha256).open()
+        return row.snapshot
 
     async def steps(self, key: str) -> Sequence[OperationStep]:
         return (
@@ -139,6 +144,28 @@ class OperationRepository:
             statement = statement.values(receipt=receipt)
         result = await self.session.execute(statement.returning(OperationStep.step_key))
         result.scalar_one()
+
+    async def retry_unpublished(
+        self, key: str, step_key: str, receipt: str | None, readback: str
+    ) -> None:
+        """Archive the attempt and compare-and-set the same step back to prepared."""
+        updated = await self.session.execute(
+            update(OperationStep)
+            .where(
+                OperationStep.operation == key,
+                OperationStep.step_key == step_key,
+                OperationStep.phase.in_((StepPhase.RUNNING, StepPhase.UNRESOLVED)),
+                OperationStep.receipt == receipt,
+            )
+            .values(phase=StepPhase.PREPARED, receipt=None)
+            .returning(OperationStep.step_key)
+        )
+        updated.scalar_one()
+        await self.session.execute(
+            insert(UnpublishedAttempt).values(
+                operation=key, step_key=step_key, receipt=receipt, readback=readback
+            )
+        )
 
     async def set_outcome(self, key: str, phase: OperationPhase, outcome: Outcome | None) -> None:
         await self.session.execute(

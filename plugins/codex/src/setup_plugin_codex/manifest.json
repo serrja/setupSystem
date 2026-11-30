@@ -2,16 +2,16 @@
   "id": "codex",
   "name": "Codex CLI",
   "author": "serrja",
-  "category": "applications",
-  "kind": "application",
-  "sdk": ">=3,<4",
-  "entry_point": "setup_plugin_codex.plugin:Plugin",
-  "version": "2.0.0",
+  "shortcut_title": null,
+  "revision": 2,
+  "sdk": "<5,>=4",
+  "entry_point": "setup_plugin_codex.definition:definition",
+  "version": "3.0.0",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
-    "user-files",
     "account-status",
-    "native-terminal"
+    "native-terminal",
+    "user-files"
   ],
   "provides": [],
   "capabilities": [
@@ -22,10 +22,14 @@
   "dependencies": [],
   "actions": [
     {
+      "contract_version": "2",
+      "step_key": "check",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "check",
       "label": "Check Codex",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -34,10 +38,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "install",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "install",
       "label": "Install official CLI",
+      "shortcut": null,
       "page": "actions",
       "target": "install",
       "permissions": [
@@ -48,10 +56,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "update",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "update",
       "label": "Update official CLI",
+      "shortcut": null,
       "page": "actions",
       "target": "update",
       "permissions": [
@@ -62,10 +74,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "configure",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "configure",
       "label": "Configure client",
+      "shortcut": null,
       "page": "actions",
       "target": "configure",
       "permissions": [
@@ -76,10 +92,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "login",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "login",
       "label": "Sign in",
+      "shortcut": null,
       "page": "accounts",
       "target": "login",
       "permissions": [
@@ -91,10 +111,14 @@
       "description": "Open the official client in a separate terminal and verify the selected sign-in."
     },
     {
+      "contract_version": "2",
+      "step_key": "status",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "status",
       "label": "Account status",
+      "shortcut": null,
       "page": "accounts",
       "target": null,
       "permissions": [
@@ -105,10 +129,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "logout",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "logout",
       "label": "Sign out",
+      "shortcut": null,
       "page": "accounts",
       "target": "logout",
       "permissions": [
@@ -119,10 +147,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "mcp",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "mcp",
       "label": "Manage MCP servers",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -131,10 +163,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "skills",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "skills",
       "label": "Manage skills",
+      "shortcut": null,
       "page": "actions",
       "target": null,
       "permissions": [],
@@ -143,10 +179,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "uninstall",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": "program",
       "id": "uninstall",
       "label": "Uninstall managed CLI",
+      "shortcut": null,
       "page": "actions",
       "target": "uninstall",
       "permissions": [
@@ -157,10 +197,14 @@
       "description": ""
     },
     {
+      "contract_version": "2",
+      "step_key": "configure-mcp",
+      "delegate": null,
       "requires": [],
       "cleanup_phase": null,
       "id": "configure-mcp",
       "label": "Register a reviewed HTTPS MCP server",
+      "shortcut": null,
       "page": "actions",
       "target": "configure-mcp",
       "permissions": [
@@ -291,12 +335,6 @@
       "title": "Inputs",
       "type": "object"
     },
-    "uninstall": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
-      "type": "object"
-    },
     "configure": {
       "additionalProperties": false,
       "properties": {
@@ -344,6 +382,18 @@
       "type": "object"
     },
     "mcp": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "skills": {
+      "additionalProperties": false,
+      "properties": {},
+      "title": "Inputs",
+      "type": "object"
+    },
+    "uninstall": {
       "additionalProperties": false,
       "properties": {},
       "title": "Inputs",
@@ -418,12 +468,6 @@
         "url"
       ],
       "title": "McpServer",
-      "type": "object"
-    },
-    "skills": {
-      "additionalProperties": false,
-      "properties": {},
-      "title": "Inputs",
       "type": "object"
     }
   },

@@ -5,3 +5,8 @@ class PluginAction(StrEnum):
     KEYBOARD = "keyboard"
     LOCALE = "locale"
     TIMEZONE = "timezone"
+
+
+class ResourceKind(StrEnum):
+    REGIONAL_SETTING = "regional-setting"
+    BOOT = "boot"

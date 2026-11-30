@@ -6,10 +6,11 @@ from pathlib import Path
 
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
-from setup_system_sdk.manifests import Requirement
-from setup_system_sdk.operations import Executor
+from setup_system_sdk.contracts.manifests import Requirement
+from setup_system_sdk.contracts.operations import Executor
 
-from setup_system.infrastructure.plugins.environments import Activation, active, installed, retained
+from setup_system.domain.releases import Activation, PluginUnavailableError
+from setup_system.infrastructure.plugins.generation_store import active, installed, retained
 from setup_system.infrastructure.plugins.lifecycle import generation, generation_lock
 
 
@@ -21,7 +22,7 @@ class PluginRegistry:
     def resolve(self, plugin_id: str) -> Activation:
         state = active(self.root, plugin_id)
         if not state:
-            raise ValueError(f"Plugin {plugin_id} is unavailable")
+            raise PluginUnavailableError(f"Plugin {plugin_id} is unavailable")
         return state
 
     def resolve_executor(self, identity: Executor) -> Activation:
@@ -46,7 +47,11 @@ class PluginRegistry:
             ):
                 candidates.append(manifest.id)
         if len(candidates) != 1:
-            raise ValueError(f"Select one active compatible provider for {requirement.id}")
+            raise PluginUnavailableError(
+                f"{requirement.id} requires {requirement.version}. "
+                f"Selected provider: {chosen or 'none'}. Active compatible candidates: "
+                f"{', '.join(candidates) or 'none'}."
+            )
         return self.resolve(candidates[0])
 
     @contextmanager

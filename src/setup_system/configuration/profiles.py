@@ -9,15 +9,18 @@ import os
 import uuid
 from collections.abc import Iterator, MutableMapping
 from contextlib import contextmanager
-from dataclasses import dataclass
 from pathlib import Path
+from uuid import UUID
 
 import tomlkit
 from platformdirs import user_config_path
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
-from setup_system_sdk.blocking import run_sync
-from setup_system_sdk.files.user_storage import FileSnapshot, publish_revision
-from setup_system_sdk.schemas.common import Identifier, Values
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, TypeAdapter
+from setup_system_sdk.adapters.blocking import run_sync
+from setup_system_sdk.adapters.secrets import store_secret
+from setup_system_sdk.contracts.common import Identifier, Values
+from setup_system_sdk.operations.files.user_storage import FileSnapshot, publish_revision
+
+from setup_system.domain.settings import SavedValues
 
 _NAMES = TypeAdapter(Identifier)
 _LIMIT = 65536
@@ -99,14 +102,10 @@ def _merge(table: MutableMapping[str, JsonValue], desired: Values) -> None:
             table[key] = value
 
 
-@dataclass(frozen=True)
-class SavedValues:
-    values: Values
-    revision: str
-    version: int
-
-
 class SettingsStore:
+    async def save_secret(self, plugin: str, secret: SecretStr) -> UUID:
+        return await store_secret(plugin, secret)
+
     def __init__(
         self, home: Path | None = None, config: Path | None = None, *, profile: str = "default"
     ) -> None:
@@ -122,15 +121,17 @@ class SettingsStore:
         ) / "plugins"
         self._writer = asyncio.Lock()
 
+    @staticmethod
+    def current_name(plugin: str) -> str:
+        return _NAMES.validate_python(plugin) + ".toml"
+
     def location(self, plugin: str) -> tuple[Path, str]:
-        """Continue using a previously saved profile at its original path."""
-        plugin = _NAMES.validate_python(plugin)
-        name = plugin + ".toml"
-        if not (self.directory / name).exists():
-            legacy = self.legacy / plugin
-            profile = self.profile + ".toml"
-            if (legacy / profile).exists():
-                return legacy, profile
+        """Resolve this profile at its current storage location."""
+        name = self.current_name(plugin)
+        if os.path.lexists(self.legacy / plugin / (self.profile + ".toml")):
+            raise ValueError(
+                f"Run setup-system migrate to import retained settings for {plugin}/{self.profile}"
+            )
         return self.directory, name
 
     @staticmethod

@@ -2,25 +2,28 @@
 
 import base64
 import hashlib
-import io
 import json
 import platform
 import re
 import tarfile
+from io import BytesIO
 from pathlib import Path
 
 from pydantic import Field
-from setup_system_sdk.downloads import GITHUB_RELEASE_HOSTS, DownloadPolicy, read_https
-from setup_system_sdk.enums.lifecycle import LifecycleAction
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.enums.resources import ResourceOwnership
-from setup_system_sdk.files.file_publication import observe
-from setup_system_sdk.files.managed_files import apply_files
-from setup_system_sdk.files.user_storage import inside_home
-from setup_system_sdk.plugin import owned_resources
-from setup_system_sdk.releases import GithubRelease
-from setup_system_sdk.schemas.common import Inputs
-from setup_system_sdk.schemas.operation import Plan, Resource, Result
+from setup_system_sdk.adapters.downloads import GITHUB_RELEASE_HOSTS
+from setup_system_sdk.adapters.github_releases import GithubRelease
+from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.enums.resources import FileResourceKind, ResourceOwnership
+from setup_system_sdk.contracts.operations import Plan, Result
+from setup_system_sdk.contracts.resources import Resource
+from setup_system_sdk.operations.files.file_publication import observe
+from setup_system_sdk.operations.files.managed_files import apply_files
+from setup_system_sdk.operations.files.receipt_repository import load_operation
+from setup_system_sdk.operations.files.user_storage import inside_home
+from setup_system_sdk.ports.download import DownloadPolicy
 
 REPOSITORY = "https://github.com/openai/codex"
 
@@ -37,11 +40,13 @@ def binary() -> Path:
     return inside_home(Path.home() / ".local/bin/codex")
 
 
-def resolve() -> Artifact:
+def resolve(
+    io: WorkerThreadIO,
+) -> Artifact:
     arch = platform.machine()
     if platform.system() != "Linux" or arch not in {"aarch64", "x86_64"}:
         raise ValueError("No reviewed official CLI release for this platform")
-    metadata = read_https(
+    metadata = io.download(
         "https://api.github.com/repos/openai/codex/releases/latest",
         DownloadPolicy(frozenset({"api.github.com"}), 2 * 1024 * 1024, 15, follow_redirects=False),
     )
@@ -56,7 +61,7 @@ def resolve() -> Artifact:
 
     url, digest = asset("tar.gz")
     evidence_url, evidence_digest = asset("sigstore")
-    evidence = read_https(evidence_url, DownloadPolicy(GITHUB_RELEASE_HOSTS, 64 * 1024, 15))
+    evidence = io.download(evidence_url, DownloadPolicy(GITHUB_RELEASE_HOSTS, 64 * 1024, 15))
     if hashlib.sha256(evidence).hexdigest() != evidence_digest:
         raise ValueError("Published binary digest evidence changed")
     entry = json.loads(
@@ -76,16 +81,16 @@ def resolve() -> Artifact:
     )
 
 
-def plan(action: str, artifact: Artifact) -> Plan:
+def plan(holdings: tuple[Resource, ...], action: str, artifact: Artifact) -> Plan:
     path = binary()
     state = observe(path)
     before = state.sha256 if state else None
     owned = any(
-        r.kind == "file"
+        r.kind == FileResourceKind.FILE
         and r.identity == str(path)
-        and r.ownership == "created"
+        and r.ownership == ResourceOwnership.CREATED
         and r.after == before
-        for r in owned_resources()
+        for r in holdings
     )
     if (
         before
@@ -104,26 +109,29 @@ def plan(action: str, artifact: Artifact) -> Plan:
         ),
         resources=[
             Resource(
-                kind="file",
+                kind=FileResourceKind.FILE,
                 identity=str(path),
                 after=artifact.binary_sha256,
                 before=before,
                 ownership=ResourceOwnership.CREATED if not state else ResourceOwnership.MODIFIED,
                 cleanup=not state,
+                before_permissions=state.mode if state else None,
                 permissions=0o700,
             )
         ],
     )
 
 
-def install(action: str, reviewed: Plan) -> Result:
-    artifact = resolve()
-    if plan(action, artifact) != reviewed:
+def install(
+    io: WorkerThreadIO, holdings: tuple[Resource, ...], action: str, reviewed: Plan
+) -> Result:
+    artifact = resolve(io)
+    if plan(holdings, action, artifact) != reviewed:
         return Result(outcome=Outcome.BLOCKED, message="CLI release or installed binary changed")
-    archive = read_https(artifact.url, DownloadPolicy(GITHUB_RELEASE_HOSTS, 192 * 1024 * 1024, 30))
+    archive = io.download(artifact.url, DownloadPolicy(GITHUB_RELEASE_HOSTS, 192 * 1024 * 1024, 30))
     if hashlib.sha256(archive).hexdigest() != artifact.sha256:
         raise ValueError("Codex archive checksum differs")
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r|gz") as tar:
+    with tarfile.open(fileobj=BytesIO(archive), mode="r|gz") as tar:
         row = next(iter(tar), None)
         if (
             row is None
@@ -142,12 +150,14 @@ def install(action: str, reviewed: Plan) -> Result:
     if hashlib.sha256(content).hexdigest() != artifact.binary_sha256:
         raise ValueError("Codex binary checksum differs from the published release")
     path = binary()
+    (approved_binary,) = reviewed.resources
     backup = apply_files(
-        {path: content}, modes={path: 0o700}, expected={path: reviewed.resources[0].before}
+        {path: content}, modes={path: 0o700}, expected={path: approved_binary.before}
     )
     return Result(
         outcome=Outcome.CHANGED,
         message="Official CLI binary installed",
         resources=reviewed.resources,
         recovery_id=backup.name,
+        recovery_digest=load_operation(backup).publication_digest(),
     )

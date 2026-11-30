@@ -1,13 +1,14 @@
 """Contain Textual's private fatal hook in one adapter for versions without a public hook."""
 
-from rich.text import Text
+from setup_system_sdk.contracts.failures import FailureReport
 from textual.app import App
 
-from setup_system.errors import normalize_failure
-from setup_system.ui.error_presenter import error_line
+from setup_system.errors import normalize_failure, with_journal_error
 
 
 class SafeApp[Result](App[Result]):
+    fatal_report: FailureReport | None = None
+
     def _handle_exception(self, error: Exception) -> None:
         """Restore Textual's terminal and print one safe fatal result on exit."""
         detail = normalize_failure(error, stage="ui")
@@ -15,10 +16,7 @@ class SafeApp[Result](App[Result]):
         if journal is not None:
             try:
                 journal.record_failure(detail, error, stage="ui")
-            except Exception:
-                pass
-        self._return_code = 1
-        message = error_line(detail)
-        if detail.diagnostic_id:
-            message += f" · Diagnostic ID: {detail.diagnostic_id}"
-        self.panic(Text(message, style="red"))
+            except Exception as storage_error:
+                detail = with_journal_error(detail, storage_error)
+        self.fatal_report = detail
+        self.exit(return_code=1)

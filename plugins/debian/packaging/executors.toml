@@ -6,3 +6,31 @@ greeter = ["activate-login"]
 plymouth = ["install", "update", "configure"]
 regional = ["timezone", "locale", "keyboard"]
 snap = ["install-apps", "update-apps", "remove-apps"]
+
+[implementation.administration]
+package = "setup_plugin_administration"
+entry_point = "setup_plugin_administration.actions:apply_native"
+interface = "action"
+
+[implementation.debian]
+package = "setup_plugin_debian"
+
+[implementation.greeter]
+package = "setup_plugin_greeter"
+entry_point = "setup_plugin_greeter.actions:apply_native"
+interface = "action"
+
+[implementation.plymouth]
+package = "setup_plugin_plymouth"
+entry_point = "setup_plugin_plymouth.actions:apply_native_step"
+interface = "step"
+
+[implementation.regional]
+package = "setup_plugin_regional"
+entry_point = "setup_plugin_regional.actions:apply_native"
+interface = "action"
+
+[implementation.snap]
+package = "setup_plugin_snap"
+entry_point = "setup_plugin_snap.actions:apply_native"
+interface = "action"

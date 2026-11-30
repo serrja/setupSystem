@@ -16,7 +16,7 @@ dependencies = [
     "textual>=2.1,<7",
     "tomlkit>=0.13,<1",
     "platformdirs>=4,<5",
-    "setup-system-sdk>=3,<4",
+    "setup-system-sdk>=4,<5",
     "anyio>=4.8,<5",
     "tenacity>=9,<10",
     "packaging>=24,<27",
@@ -50,9 +50,11 @@ dev = [
 ]
 
 [tool.uv.workspace]
-members = ["sdk", "plugins/*", "plugins/greeter/theme", "plugins/python/toolchain"]
+members = ["sdk", "plugins/*", "plugins/greeter/theme", "plugins/python/toolchain", "plugins/debian/support", "plugins/foot/terminal"]
 
 [tool.uv.sources]
+setup-system-debian-platform = { workspace = true }
+setup-system-foot-terminal = { workspace = true }
 setup-system-sdk = { workspace = true }
 setup-system-desktop-theme = { workspace = true }
 setup-system-toolchain = { workspace = true }
@@ -61,7 +63,7 @@ setup-system-toolchain = { workspace = true }
 exclude = [".aws", ".aws/**", ".serena", ".serena/**", ".agents", ".agents/**", ".codex", ".codex/**", ".local", ".local/**", "backups", "backups/**", ".env", ".env.*", "/core.[0-9]*", "/.coverage", "/.coverage.*", ".vscode", ".vscode/**"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src/setup_system", "/migrations", "/alembic.ini", "/README.md", "/LICENSE.md", "/THIRD_PARTY_NOTICES.md"]
+include = ["/src/setup_system", "/sdk/src/setup_system_sdk/adapters/redaction.py", "/migrations", "/alembic.ini", "/README.md", "/LICENSE.md", "/THIRD_PARTY_NOTICES.md"]
 exclude = ["**/__pycache__", "**/*.pyc", "**/*.pyo"]
 
 [tool.hatch.build.targets.wheel]
@@ -69,6 +71,7 @@ packages = ["src/setup_system"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "migrations" = "setup_system/_migrations"
+"sdk/src/setup_system_sdk/adapters/redaction.py" = "setup_system/_startup_redaction.py"
 
 [tool.uv]
 # Pin the isolated build backend and its full dependency closure to uv.lock versions.

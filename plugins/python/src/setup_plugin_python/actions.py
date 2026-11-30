@@ -13,10 +13,12 @@ from packaging.markers import Marker
 from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
-from setup_system_sdk.plugin import PluginSettings
+from setup_system_sdk.adapters.blocking import run_sync
+from setup_system_sdk.configuration.settings import PluginSettings
+from setup_system_sdk.runtime.context import PluginContext
+from setup_system_toolchain.tools import Toolchain, execute
 
 from setup_plugin_python.models import Package, Settings
-from setup_plugin_python.tools import Toolchain, execute
 
 
 def uv() -> str:
@@ -87,12 +89,12 @@ class PluginActions(Toolchain):
         "basedpyright-langserver": "bin/basedpyright-langserver",
     }
 
-    def lock(self, stage: Path, settings: PluginSettings) -> bytes:
+    async def lock(self, stage: Path, settings: PluginSettings, context: PluginContext) -> bytes:
         options = Settings.model_validate(settings.model_dump())
         specs = stage / "tools.in"
         specs.write_text("ruff\n" + ("basedpyright\n" if options.type_checker else ""))
         output = stage / "pylock.toml"
-        execute(
+        await execute(
             [
                 uv(),
                 "--no-config",
@@ -111,10 +113,11 @@ class PluginActions(Toolchain):
                 str(specs),
             ],
             stage,
+            context,
         )
         if output.stat().st_size > 16 * 1024 * 1024:
             raise ValueError("Tool release metadata exceeds the limit")
-        return requirements(output.read_bytes())
+        return await run_sync(requirements, await run_sync(output.read_bytes))
 
     def tool_binaries(self, settings: PluginSettings) -> dict[str, str]:
         return (
@@ -123,15 +126,18 @@ class PluginActions(Toolchain):
             else {"ruff": "bin/ruff"}
         )
 
-    def install_tools(self, stage: Path, folder: Path, lock: bytes) -> None:
+    async def install_tools(
+        self, stage: Path, folder: Path, lock: bytes, context: PluginContext
+    ) -> None:
         requirements_file = stage / "requirements.txt"
         requirements_file.write_bytes(lock)
         # The generation already exists and is empty. uv writes its environment directly here.
-        execute(
+        await execute(
             [uv(), "--no-config", "--no-cache", "venv", "--python", sys.executable, str(folder)],
             stage,
+            context,
         )
-        execute(
+        await execute(
             [
                 uv(),
                 "--no-config",
@@ -147,4 +153,5 @@ class PluginActions(Toolchain):
                 str(requirements_file),
             ],
             stage,
+            context,
         )

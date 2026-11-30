@@ -2,14 +2,15 @@
 
 from uuid import UUID
 
-from setup_system_sdk.enums.lifecycle import LifecycleAction
-from setup_system_sdk.enums.operation import Outcome
-from setup_system_sdk.enums.permissions import Permission
-from setup_system_sdk.enums.resources import ResourceEffect
-from setup_system_sdk.operations import Receipt, Result, StepPlan
-from setup_system_sdk.resources import Resource
-from setup_system_sdk.schemas.common import Inputs
+from setup_system_sdk.contracts.common import Inputs
+from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
+from setup_system_sdk.contracts.enums.operation import Outcome
+from setup_system_sdk.contracts.enums.permissions import Permission
+from setup_system_sdk.contracts.enums.resources import ResourceEffect
+from setup_system_sdk.contracts.operations import Receipt, Result, StepPlan
+from setup_system_sdk.contracts.resources import Resource
 
+from setup_system.application.ports.storage import Repositories, UnitOfWork
 from setup_system.domain.confirmation import ConfirmedSnapshot as Snapshot
 from setup_system.domain.operations import (
     STEP_PREDECESSORS,
@@ -22,7 +23,6 @@ from setup_system.domain.operations import (
     interrupted,
 )
 from setup_system.domain.resources import check_reservation, holding, validate_readback
-from setup_system.infrastructure.database.uow import Repositories, UnitOfWork
 
 
 class ResumePlan(Inputs):
@@ -162,7 +162,30 @@ class LedgerService:
         key = str(operation)
         async with self.uow.transaction() as repos:
             await self._confirmed_step(repos, key, step)
-            evidence = StepEvidence.decode(await repos.operations.receipt(key, step.step_key))
+            raw = await repos.operations.receipt(key, step.step_key)
+            evidence = StepEvidence.decode(raw)
+            if result.outcome is Outcome.NOT_APPLIED:
+                # A worker may release a step for reconfirmation only after observing
+                # its complete before-state and retaining its unpublished build.
+                if (
+                    not step.resources
+                    or tuple(result.resources) != step.resources
+                    or any(r.verified for r in result.resources)
+                    or (evidence.applied and evidence.applied.result.outcome in SUCCESS)
+                    or any(
+                        r.verified
+                        for r in (evidence.applied.result.resources if evidence.applied else ())
+                    )
+                    or any(
+                        r.verified
+                        for r in (evidence.readback.resources if evidence.readback else ())
+                    )
+                ):
+                    raise ValueError("Unpublished readback conflicts with execution evidence")
+                await repos.operations.retry_unpublished(
+                    key, step.step_key, raw, result.model_dump_json()
+                )
+                return
             validate_readback(operation, step, evidence.applied, result)
             phase = StepPhase.VERIFIED if result.outcome in SUCCESS else StepPhase.UNRESOLVED
             published = {

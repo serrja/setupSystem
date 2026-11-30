@@ -8,15 +8,14 @@ from typing import Annotated
 
 import anyio
 import typer
-from packaging.markers import Environment, default_environment
+from packaging.markers import Environment
 from packaging.tags import Tag, compatible_tags, cpython_tags
 from packaging.utils import parse_wheel_filename
 from setup_system_sdk import PLUGIN_GROUP
-from setup_system_sdk.downloads import GITHUB_RELEASE_HOSTS, DownloadPolicy, download_https
-from setup_system_sdk.manifests import Manifest
+from setup_system_sdk.adapters.uv import UvRelease
+from setup_system_sdk.contracts.manifests import Manifest
 
 from docker.plugin_artifacts import descriptor, generate, locked_closure
-from setup_system.infrastructure.plugins.uv_runtime import ARCHIVES, LIMIT, VERSION, _unpack
 
 
 def target(arch: str) -> tuple[tuple[Tag, ...], Environment]:
@@ -26,13 +25,20 @@ def target(arch: str) -> tuple[tuple[Tag, ...], Environment]:
         *cpython_tags((3, 13), ["cp313"], platforms),
         *compatible_tags((3, 13), "cp313", platforms),
     )
-    markers = default_environment()
-    markers["platform_machine"] = arch
-    markers["platform_system"] = "Linux"
-    markers["sys_platform"] = "linux"
-    markers["python_version"] = "3.13"
-    markers["python_full_version"] = "3.13.0"
-    markers["implementation_version"] = "3.13.0"
+    markers: Environment = {
+        "implementation_name": "cpython",
+        "implementation_version": "3.13.0",
+        "platform_python_implementation": "CPython",
+        "python_version": "3.13",
+        "python_full_version": "3.13.0",
+        "os_name": "posix",
+        "sys_platform": "linux",
+        "platform_system": "Linux",
+        "platform_machine": arch,
+        # The package targets a userland, independent of the kernel used to build it.
+        "platform_release": "",
+        "platform_version": "",
+    }
     return tags, markers
 
 
@@ -53,12 +59,11 @@ def requirements(path: Path, wheels: list[dict[str, str]]) -> None:
 
 
 async def verified_uv(output: Path, arch: str) -> None:
-    name = f"uv-{arch}-unknown-linux-gnu"
-    url = f"https://github.com/astral-sh/uv/releases/download/{VERSION}/{name}.tar.gz"
-    content = await download_https(url, DownloadPolicy(GITHUB_RELEASE_HOSTS, LIMIT, 30, 180))
+    release = UvRelease.linux(arch)
+    content = await release.download()
     folder = output / "uv" / ("amd64" if arch == "x86_64" else "arm64")
     folder.mkdir(parents=True, exist_ok=True)
-    binary = Path(_unpack(content, name, ARCHIVES[arch], folder))
+    binary = release.unpack(content, folder)
     with binary.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     (folder / "uv.sha256").write_text(f"{digest}  uv\n")
