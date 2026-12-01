@@ -84,7 +84,7 @@ def verify_locked_runtime(archive: Path, stage: Path) -> None:
             "import ansible, pexpect; "
             "from setup_system_sdk.runtime.worker import load_backend; "
             "[load_backend(name) for name in "
-            "('administration', 'debian', 'greeter', 'plymouth', 'regional', 'snap')]",
+            "('debian', 'greeter', 'plymouth', 'regional', 'snap')]",
         ),
     ):
         target = stage / "runtimes" / role

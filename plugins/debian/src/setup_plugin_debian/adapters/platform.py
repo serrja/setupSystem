@@ -2,7 +2,6 @@
 
 import hashlib
 import platform
-import subprocess
 from collections.abc import Mapping
 from pathlib import Path
 from uuid import UUID
@@ -27,10 +26,7 @@ def target(release: Mapping[str, str], machine: str, dpkg_arch: str | None) -> t
 
 
 def get_release() -> dict[str, str]:
-    try:
-        return platform.freedesktop_os_release()
-    except OSError:
-        return {}
+    return platform.freedesktop_os_release()
 
 
 def current_target(
@@ -40,13 +36,10 @@ def current_target(
     machine = platform.machine()
     dpkg_arch = None
     if facts.get("ID") == "debian":
-        try:
-            dpkg_arch = io.command(
-                ["/usr/bin/dpkg", "--print-architecture"],
-                timeout=5,
-            ).stdout.strip()
-        except (OSError, subprocess.SubprocessError):
-            pass
+        dpkg_arch = io.command(
+            ["/usr/bin/dpkg", "--print-architecture"],
+            timeout=5,
+        ).stdout.strip()
     return target(facts, machine, dpkg_arch)
 
 

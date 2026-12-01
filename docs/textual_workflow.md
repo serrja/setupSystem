@@ -6,6 +6,8 @@ Open `setup-system` in a terminal as the desktop user. The catalog shows reviewe
 
 **Available** means a release descriptor and its wheel catalog can be reviewed. **Activating** covers wheel loading, uv verification, environment creation and worker validation. **Active** means the extension generation passed validation and is selected. A provider-only extension shows its capabilities and active-provider status without empty Settings or action forms. An installed `.deb`, an active extension and an installed workstation application are separate facts.
 
+When a bundled descriptor differs from an active extension, the catalog marks **update available** and its page offers **Review available update**. Review the descriptor digest and wheels before activation. The previous generation remains available for retained operations. Updating the Debian package does not silently replace the user's active Debian provider; review its available update before retrying actions that require `system.packages` or `system.platform`.
+
 A plugin page shows Settings only when it declares fields, Save only when a field can be edited, and Actions only when it declares actions. Accounts actions come from the same validated manifest. An unsupported control is absent. A temporarily blocked action remains visible with its missing capability and compatible provider candidates. Select and activate that provider explicitly before previewing again.
 
 Read-only actions run without Apply. Manual actions show instructions for an official client. Mutations require Preview, a confirmed plan and Apply. A `NO_CHANGES` plan without steps has no Apply action. Operation progress remains bound to the runtime operation ID if you switch pages. Cancel requests use that ID and wait for the executor's safe boundary. [Architecture](architecture.md) · [Recovery](recovery.md)
@@ -25,8 +27,8 @@ A process report includes its cleaned arguments, working directory and exit stat
 | `integrity_mismatch` | Review the release source and independently approved SHA-256. |
 | `dependency_missing` | Activate a release with a complete reviewed plugin closure. |
 | `activation_failed` | Review the reported activation stage and selected release. |
-| `capability_missing` | Activate or select a compatible provider in the catalog. |
-| `native_executor_missing`, `native_executor_version_mismatch` | Provision the protected executor that matches the displayed release identity. |
+| `capability_missing` | Activate or enable the named compatible provider in the catalog. |
+| `native_executor_missing`, `native_executor_version_mismatch` | Update the protected Debian package, then review the matching provider release in the catalog. |
 | `process_failed`, `process_timeout` | Review the command, retained output and readback before retrying a mutation. |
 
 An unknown outcome requires readback and recovery review before retrying. Worker validation checks the installed entry point, schemas and settings. Machine and boot acceptance require a separately authorized disposable Debian target. [Plugin trust](plugin_trust.md) · [Test environment](testing.md)

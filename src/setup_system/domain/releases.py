@@ -68,6 +68,8 @@ class CatalogEntry:
     source: Path | None = None
     disabled: bool = False
     failure: FailureReport | None = None
+    active_digest: str | None = None
+    available_release: SelectedRelease | None = None
 
 
 @dataclass(frozen=True)

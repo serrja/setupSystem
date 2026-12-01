@@ -58,6 +58,8 @@ class PluginPage(VerticalScroll):
             yield Static("Available · activation required", markup=False)
             yield ErrorPanel(id="result")
             return
+        if self.entry.available_release:
+            yield Button("Review available update", id="update-plugin")
         if self.view.features[Feature.HELP].supported:
             yield Button("Help", id="plugin-help", disabled=True)
         if not self.entry.disabled and any(action.shortcut for action in self.manifest.actions):
@@ -263,13 +265,18 @@ class PluginPage(VerticalScroll):
             display = self.query_one("#result", ErrorPanel)
             if button != "cancel-operation":
                 display.clear_error()
-            if button == "activate" and self.entry.source and self.entry.release:
-                release = self.entry.release
+            if button in {"activate", "update-plugin"}:
+                release = (
+                    self.entry.release if button == "activate" else self.entry.available_release
+                )
+                if release is None:
+                    raise ValueError("The selected plugin release is no longer available")
+                candidate = release.manifest
                 summary = [
-                    self.manifest.name,
-                    self.manifest.version,
-                    self.manifest.source,
-                    *self.manifest.permissions,
+                    candidate.name,
+                    candidate.version,
+                    candidate.source,
+                    *candidate.permissions,
                     release.digest,
                     *(f"{w.name} · {w.sha256}" for w in release.selected().wheels),
                 ]
