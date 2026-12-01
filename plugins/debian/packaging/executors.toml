@@ -1,16 +1,10 @@
 # Reviewed handlers implemented by the package-owned launcher and its installed recipes.
 [handlers]
-administration = ["grant-sudo", "verify-sudo"]
 debian = ["packages", "package-cleanup", "operation.recovery"]
 greeter = ["activate-login"]
 plymouth = ["install", "update", "configure"]
 regional = ["timezone", "locale", "keyboard"]
 snap = ["install-apps", "update-apps", "remove-apps"]
-
-[implementation.administration]
-package = "setup_plugin_administration"
-entry_point = "setup_plugin_administration.actions:apply_native"
-interface = "action"
 
 [implementation.debian]
 package = "setup_plugin_debian"

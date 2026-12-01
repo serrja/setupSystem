@@ -25,13 +25,15 @@ Download the delivery script as your normal user. With no arguments, the script 
 curl -fsSL https://raw.githubusercontent.com/serrja/setupSystem/main/plugins/debian/packaging/install.sh -o install.sh && sh install.sh
 ```
 
-After downloading the script, you can also run `sh install.sh install` explicitly. If only the local root account can authorize installation, run `sh install.sh install --auth su` with the downloaded file. Native `su` will ask for the root password. For the usual sudo path, use the installing user's sudo password. [Administrative access](../../administration/docs/administration.md)
+After downloading the script, you can also run `sh install.sh install` explicitly. If only the local root account can authorize installation, run `sh install.sh install --auth su` with the downloaded file. Native `su` will ask for the root password. For the usual sudo path, use the installing user's sudo password.
 
 The loader pins distribution-specific SHA-256 digests for the official Linux amd64 and arm64 builds of GitHub CLI and jq. It authenticates each download before unpacking or executing it as the normal user. The Sigstore verifier runs with a private HOME and a minimal environment. To refresh these tools, maintainers review the upstream release, compare the release asset digests with the published checksum files, update the pins in `install.sh` and verify a published package on the new verifier before release. [GitHub CLI 2.105.0 checksums](https://github.com/cli/cli/releases/download/v2.105.0/gh_2.105.0_checksums.txt) · [jq 1.8.2 checksums](https://github.com/jqlang/jq/releases/download/jq-1.8.2/sha256sum.txt)
 
 ## 🔄 Update the configurator
 
 Run the same delivery script with `update` to verify and install the latest stable package. Download a fresh reviewed loader when replacing its pinned verification tools. The update ends after APT and runtime preparation. Open the app yourself when you are ready.
+
+The package refreshes bundled plugin releases without replacing a user's active worker generation. In the catalog, open **Debian** and select **Review available update** to activate the matching provider for `system.packages` and `system.platform`. Other extensions keep their settings and retained generations.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/serrja/setupSystem/main/plugins/debian/packaging/install.sh -o install.sh && sh install.sh update
