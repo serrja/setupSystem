@@ -37,7 +37,7 @@ from setup_plugin_debian.adapters.layout import (
     resource_root,
 )
 from setup_plugin_debian.adapters.native import run_native_play
-from setup_plugin_debian.adapters.platform import current_target
+from setup_plugin_debian.adapters.platform import architecture, current_target
 from setup_plugin_debian.adapters.service_policy import defer_services
 
 PackageName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9+.-]+$", max_length=128)]
@@ -157,7 +157,13 @@ def query(
 
 def installed(io: WorkerThreadIO, package: str) -> str | None:
     result = io.command(
-        ["/usr/bin/dpkg-query", "-W", "-f=${Status}|${Version}", "--", package],
+        [
+            "/usr/bin/dpkg-query",
+            "-W",
+            "-f=${binary:Package}|${Architecture}|${Status}|${Version}\\n",
+            "--",
+            package,
+        ],
         stdin=subprocess.DEVNULL,
         check=False,
         max_output_bytes=4096,
@@ -170,16 +176,31 @@ def installed(io: WorkerThreadIO, package: str) -> str | None:
         and result.stderr.strip().lower() == "dpkg-query: no packages found matching " + package
     ):
         return None
-    if result.returncode or "|" not in result.stdout:
-        raise ValueError("Cannot read installed Debian package state")
-    status, version = result.stdout.strip().split("|", 1)
-    if not re.fullmatch(r"[0-9A-Za-z.+:~-]+", version):
-        raise ValueError("Invalid installed package version")
-    if status in {"hold ok installed", "install ok installed"}:
-        return version
+    if result.returncode or not result.stdout:
+        raise ValueError(f"Cannot read Debian package state for {package}")
+    native_arch = architecture(os.uname().machine)
+    selected: list[tuple[str, str, str]] = []
+    for line in result.stdout.splitlines():
+        fields = line.split("|", 3)
+        if len(fields) != 4:
+            raise ValueError(f"Cannot parse Debian package state for {package}")
+        identity, arch, status, version = fields
+        if identity not in {package, f"{package}:{arch}"}:
+            raise ValueError(f"Unexpected Debian package identity for {package}: {identity!r}")
+        if arch in {native_arch, "all", ""}:
+            selected.append((arch, status, version))
+    if len(selected) > 1:
+        raise ValueError(f"Ambiguous Debian package state for {package}")
+    if not selected:
+        return None
+    arch, status, version = selected[0]
     if status.endswith((" ok not-installed", " ok config-files")):
         return None
-    raise ValueError("Repair the partial dpkg state before installing packages")
+    if status in {"hold ok installed", "install ok installed"}:
+        if arch not in {native_arch, "all"} or not re.fullmatch(r"[0-9A-Za-z.+:~-]+", version):
+            raise ValueError(f"Invalid installed Debian package version for {package}: {version!r}")
+        return version
+    raise ValueError(f"Repair the partial dpkg state for {package} before installing packages")
 
 
 def options(root: Path, stage: Path, folder: Path, packages: Packages) -> list[str]:
