@@ -172,7 +172,12 @@ def installed(env_root: Path) -> tuple[CatalogEntry, ...]:
             state = _state(env_root, path.name, disabled=disabled)
             if state:
                 result.append(
-                    CatalogEntry(state.manifest, source=state.resources, disabled=disabled)
+                    CatalogEntry(
+                        state.manifest,
+                        source=state.resources,
+                        disabled=disabled,
+                        active_digest=state.digest,
+                    )
                 )
         except (OSError, ValueError, TypeError, configparser.Error) as exc:
             detail = normalize_failure(exc, stage="inspect_generation")
