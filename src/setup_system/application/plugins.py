@@ -129,7 +129,7 @@ class PluginService:
                     suggestion = (
                         " Select one compatible provider: " + ", ".join(compatible) + "."
                         if len(compatible) > 1
-                        else " Activate the compatible provider in the catalog."
+                        else " Activate or enable " + compatible[0] + " in the catalog."
                         if compatible
                         else " Add a compatible provider release."
                     )

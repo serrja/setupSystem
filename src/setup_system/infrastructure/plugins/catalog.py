@@ -1,9 +1,10 @@
 """Resolve catalog entries and bind activation to the deployment's trust policy."""
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+from packaging.version import Version
 from setup_system_sdk.ports.download import DownloadPort
 
 from setup_system.domain.releases import Activation, CatalogEntry, SelectedRelease
@@ -34,6 +35,7 @@ class ReleaseCatalog:
 
     def entries(self) -> tuple[CatalogEntry, ...]:
         releases = release_catalog(self.sources)
+        available = {e.manifest.id: e for e in releases if e.manifest and e.release}
         release_ids = {e.manifest.id for e in releases if e.manifest}
         packaged = (
             *releases,
@@ -45,8 +47,23 @@ class ReleaseCatalog:
         )
         selected = self.installed()
         selected_ids = {e.manifest.id for e in selected if e.manifest}
+        visible = []
+        for entry in selected:
+            candidate = available.get(entry.manifest.id) if entry.manifest else None
+            if (
+                candidate
+                and candidate.release
+                and candidate.manifest
+                and entry.manifest
+                and entry.active_digest
+                and not entry.disabled
+                and candidate.release.digest != entry.active_digest
+                and Version(candidate.manifest.version) >= Version(entry.manifest.version)
+            ):
+                entry = replace(entry, available_release=candidate.release)
+            visible.append(entry)
         return (
-            *selected,
+            *visible,
             *(e for e in packaged if not e.manifest or e.manifest.id not in selected_ids),
         )
 

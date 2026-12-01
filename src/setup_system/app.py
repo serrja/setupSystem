@@ -118,7 +118,9 @@ class SetupApp(SafeApp[None]):
             if manifest and needle in (manifest.name + key).casefold():
                 listing.add_option(
                     Option(
-                        f"{manifest.name} · {key}" + (" · disabled" if entry.disabled else ""),
+                        f"{manifest.name} · {key}"
+                        + (" · disabled" if entry.disabled else "")
+                        + (" · update available" if entry.available_release else ""),
                         id=key,
                         disabled=False,
                     )

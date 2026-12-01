@@ -13,7 +13,6 @@ members = [
     "setup-system-debian-platform",
     "setup-system-desktop-theme",
     "setup-system-foot-terminal",
-    "setup-system-plugin-administration",
     "setup-system-plugin-chatgpt",
     "setup-system-plugin-cleanup",
     "setup-system-plugin-codex",
@@ -1726,23 +1725,6 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "setup-system-sdk", specifier = ">=4,<5" }]
-
-[[package]]
-name = "setup-system-plugin-administration"
-version = "3.0.0"
-source = { editable = "plugins/administration" }
-dependencies = [
-    { name = "setup-system-debian-platform" },
-    { name = "setup-system-sdk" },
-    { name = "typer" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "setup-system-debian-platform", editable = "plugins/debian/support" },
-    { name = "setup-system-sdk", editable = "sdk" },
-    { name = "typer", specifier = ">=0.15.2,<1" },
-]
 
 [[package]]
 name = "setup-system-plugin-chatgpt"
