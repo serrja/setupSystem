@@ -4,11 +4,11 @@ build-backend = "hatchling.build"
 
 [project]
 name = "setup-system-plugin-debian"
-version = "3.0.2"
+version = "3.0.3"
 description = "Debian platform and native package operations for setupSystem"
 requires-python = ">=3.12"
 license = "MIT"
-dependencies = ["setup-system-debian-platform>=1,<2", "setup-system-sdk>=4.0.1,<5", "ansible-core>=2.18,<3", "pexpect>=4.9,<5", "typer>=0.15.2,<1"]
+dependencies = ["setup-system-debian-platform>=1,<2", "setup-system-sdk>=4.1.0,<5", "ansible-core>=2.18,<3", "pexpect>=4.9,<5", "typer>=0.15.2,<1"]
 
 [dependency-groups]
 dev = ["ansible-lint>=26.11.0", "types-pexpect>=4.9", "pytest>=8", "pytest-asyncio>=1", "ruff>=0.14"]
