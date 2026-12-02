@@ -19,13 +19,10 @@ async def delegated_plan(action: str, inputs: Inputs, context: PluginContext) ->
             "inputs": inputs.model_dump(mode="json"),
         },
     )
-    facts = await context.inspect_provider(request)
-    proposal = Plan.model_validate(facts["proposal"])
+    step = await context.plan_provider(request)
+    proposal = step.proposal()
     if proposal.outcome not in {Outcome.READY, Outcome.NO_CHANGES}:
         return proposal.model_copy(update={"resources": []})
     if not proposal.resources and proposal.outcome is Outcome.NO_CHANGES:
         return proposal
-    step = await context.plan_provider(request)
-    if step.resources != tuple(proposal.resources) or step.proposal() != proposal:
-        raise ValueError("Provider facts changed during preview")
     return proposal.model_copy(update={"steps": (step,)})
