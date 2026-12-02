@@ -17,6 +17,7 @@ from typing import Annotated
 
 import typer
 from packaging.utils import canonicalize_name, parse_wheel_filename
+from setup_system_sdk.contracts.enums.permissions import AuthorizationMethod
 from setup_system_sdk.contracts.manifests import Manifest
 from setup_system_sdk.contracts.native_execution import (
     NativeFactProvider,
@@ -214,6 +215,7 @@ def stage(
                 )
                 if "entry_point" in binding
                 else None,
+                authorization_method=AuthorizationMethod(binding["authorization_method"]),
                 fact_providers={},
                 allowed_handlers=frozenset(handlers),
                 launcher=Path("/") / launcher.relative_to(base),

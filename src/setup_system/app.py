@@ -20,7 +20,7 @@ from setup_system.domain.releases import CatalogEntry
 from setup_system.errors import normalize_failure, with_journal_error
 from setup_system.ui.error_boundary import SafeApp
 from setup_system.ui.error_presenter import ErrorPanel
-from setup_system.ui.plugin_dialogs import Confirm, Prompt, SecretPrompt
+from setup_system.ui.plugin_dialogs import Confirm, Prompt, SecretPrompt, authorization_label
 from setup_system.ui.plugin_page import PluginPage
 
 
@@ -221,9 +221,7 @@ class SetupApp(SafeApp[None]):
             if await self.push_screen_wait(Confirm("\n".join(lines), "Confirm recovery")):
 
                 async def authorize(request: AuthorizationRequest) -> SecretBytes | None:
-                    prompt = SecretPrompt(
-                        f"Authorize {request.executor.plugin_id} for {request.operation_id}"
-                    )
+                    prompt = SecretPrompt(authorization_label(request))
                     response = await prompt.ask(self)
                     return SecretBytes(response.get_secret_value().encode()) if response else None
 
