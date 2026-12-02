@@ -101,7 +101,8 @@ def run_native_play(
             env={
                 "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
                 "HOME": stage,
-                "LC_ALL": "C",
+                "LANG": "C.UTF-8",
+                "LC_ALL": "C.UTF-8",
                 "ANSIBLE_CONFIG": str(INSTALLED / "ansible.cfg"),
                 "ANSIBLE_HOME": "/usr/share/ansible",
                 "ANSIBLE_LOCAL_TEMP": stage + "/local",
