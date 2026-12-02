@@ -16,3 +16,8 @@ class Permission(StrEnum):
     USER_SERVICE = "user-service"
     USER_SESSION = "user-session"
     VAULT_SETTINGS = "vault-settings"
+
+
+class AuthorizationMethod(StrEnum):
+    SU = "su"
+    SUDO = "sudo"

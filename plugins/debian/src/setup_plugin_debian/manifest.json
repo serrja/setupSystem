@@ -4,9 +4,9 @@
   "author": "serrja",
   "shortcut_title": null,
   "revision": 2,
-  "sdk": "<5,>=4.0.1",
+  "sdk": "<5,>=4.1.0",
   "entry_point": "setup_plugin_debian.definition:definition",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
     "remove-preexisting",

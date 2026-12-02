@@ -64,6 +64,8 @@ def run_native_play(
     descriptor = Path("/etc/setup-system/executors") / (owner + ".json")
     protected(descriptor, directory=False)
     record = TrustedExecution.model_validate_json(descriptor.read_bytes())
+    if record.authorization_method.value != method:
+        raise ValueError("Native authorization method differs from the installed executor")
     manifest = record.manifest_path
     if (
         record.plugin_id != owner
@@ -104,7 +106,7 @@ def run_native_play(
                 "LANG": "C.UTF-8",
                 "LC_ALL": "C.UTF-8",
                 "ANSIBLE_CONFIG": str(INSTALLED / "ansible.cfg"),
-                "ANSIBLE_HOME": "/usr/share/ansible",
+                "ANSIBLE_HOME": stage + "/ansible",
                 "ANSIBLE_LOCAL_TEMP": stage + "/local",
                 "ANSIBLE_REMOTE_TEMP": stage + "/remote",
                 "ANSIBLE_NOCOLOR": "1",
