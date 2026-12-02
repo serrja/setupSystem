@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
@@ -42,6 +43,8 @@ from setup_plugin_debian.adapters.service_policy import defer_services
 
 PackageName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9+.-]+$", max_length=128)]
 SOURCE = "config/base/debian.sources"
+DPKG_INVENTORY_LIMIT = 8 * 1024 * 1024
+APT_METADATA_BATCH = 32
 
 
 class DebianRelease(Inputs):
@@ -178,9 +181,13 @@ def installed(io: WorkerThreadIO, package: str) -> str | None:
         return None
     if result.returncode or not result.stdout:
         raise ValueError(f"Cannot read Debian package state for {package}")
+    return _installed_state(package, result.stdout.splitlines())
+
+
+def _installed_state(package: str, lines: Iterable[str]) -> str | None:
     native_arch = architecture(os.uname().machine)
     selected: list[tuple[str, str, str]] = []
-    for line in result.stdout.splitlines():
+    for line in lines:
         fields = line.split("|", 3)
         if len(fields) != 4:
             raise ValueError(f"Cannot parse Debian package state for {package}")
@@ -201,6 +208,80 @@ def installed(io: WorkerThreadIO, package: str) -> str | None:
             raise ValueError(f"Invalid installed Debian package version for {package}: {version!r}")
         return version
     raise ValueError(f"Repair the partial dpkg state for {package} before installing packages")
+
+
+def installed_versions(io: WorkerThreadIO, packages: Iterable[str]) -> dict[str, str | None]:
+    """Read one bounded dpkg snapshot for a reviewed package set."""
+    names = set(packages)
+    if not names:
+        return {}
+    result = io.command(
+        [
+            "/usr/bin/dpkg-query",
+            "-W",
+            "-f=${binary:Package}|${Architecture}|${Status}|${Version}\\n",
+        ],
+        stdin=subprocess.DEVNULL,
+        check=False,
+        max_output_bytes=DPKG_INVENTORY_LIMIT,
+        timeout=30,
+        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
+    )
+    result.check_returncode()
+    if not result.stdout:
+        raise ValueError("Cannot read the Debian package database")
+    selected: dict[str, list[str]] = {name: [] for name in names}
+    for line in result.stdout.splitlines():
+        identity = line.partition("|")[0].partition(":")[0]
+        if identity in selected:
+            selected[identity].append(line)
+    return {name: _installed_state(name, selected[name]) for name in names}
+
+
+def package_digests(
+    io: WorkerThreadIO, root: Path, opts: list[str], versions: Mapping[str, str]
+) -> dict[str, str]:
+    """Resolve exact signed-index digests with bounded APT metadata batches."""
+    digests: dict[str, set[str]] = {name: set() for name in versions}
+    native_arch = architecture(os.uname().machine)
+    names = sorted(versions)
+    for offset in range(0, len(names), APT_METADATA_BATCH):
+        batch = names[offset : offset + APT_METADATA_BATCH]
+        metadata = query(
+            io,
+            [
+                "/usr/bin/apt-cache",
+                *opts,
+                "show",
+                "--",
+                *(f"{name}={versions[name]}" for name in batch),
+            ],
+            root,
+        )
+        for paragraph in re.split(r"(?:\r?\n){2,}", metadata.strip()):
+            fields: dict[str, str] = {}
+            for line in paragraph.splitlines():
+                if line.startswith((" ", "\t")):
+                    continue
+                key, separator, value = line.partition(":")
+                if not separator:
+                    raise ValueError("Invalid APT package metadata")
+                if key in {"Package", "Version", "Architecture", "SHA256"}:
+                    if key in fields:
+                        raise ValueError("Duplicate APT package metadata field")
+                    fields[key] = value.strip()
+            name = fields.get("Package")
+            if (
+                name not in batch
+                or fields.get("Version") != versions[name]
+                or fields.get("Architecture") not in {native_arch, "all"}
+                or not re.fullmatch(r"[0-9a-f]{64}", fields.get("SHA256", ""))
+            ):
+                raise ValueError("APT package metadata differs from the reviewed closure")
+            digests[name].add(fields["SHA256"])
+    if any(len(values) != 1 for values in digests.values()):
+        raise ValueError("Missing or ambiguous package digest")
+    return {name: next(iter(values)) for name, values in digests.items()}
 
 
 def options(root: Path, stage: Path, folder: Path, packages: Packages) -> list[str]:
@@ -384,9 +465,20 @@ def resolve(io: WorkerThreadIO, root: Path, stage: Path, folder: Path, packages:
     rows = closure(query(io, ["/usr/bin/apt-get", *opts, "--simulate", *args], root))
     if any(name in rows and rows[name][0] is not None for name in packages.names):
         require_idle(io, packages)
+    names = sorted(set(rows) | set(packages.names))
+    before_versions = installed_versions(io, names)
+    for name, (old, _) in rows.items():
+        if old != before_versions[name]:
+            raise ValueError(f"Package {name} changed during resolution")
+    digests = package_digests(
+        io,
+        root,
+        opts,
+        {name: new for name, (_, new) in rows.items() if not (external and name in packages.names)},
+    )
     resources = []
-    for name in sorted(set(rows) | set(packages.names)):
-        before = installed(io, name)
+    for name in names:
+        before = before_versions[name]
         if name not in rows:
             if before is None:
                 raise ValueError("Package was absent from the resolved transaction")
@@ -403,15 +495,6 @@ def resolve(io: WorkerThreadIO, root: Path, stage: Path, folder: Path, packages:
             )
             continue
         old, new = rows[name]
-        if old != before:
-            raise ValueError("Package changed during resolution")
-        if external and name in packages.names:
-            hashes = {external[1]}
-        else:
-            metadata = query(io, ["/usr/bin/apt-cache", *opts, "show", "--", f"{name}={new}"], root)
-            hashes = set(re.findall(r"(?m)^SHA256: ([0-9a-f]{64})$", metadata))
-        if len(hashes) != 1:
-            raise ValueError("Missing or ambiguous package digest")
         resources.append(
             Resource(
                 kind=PackageResource.PACKAGE,
@@ -419,7 +502,7 @@ def resolve(io: WorkerThreadIO, root: Path, stage: Path, folder: Path, packages:
                 ownership=ResourceOwnership.CREATED if old is None else ResourceOwnership.MODIFIED,
                 before=before,
                 after=new,
-                source_sha256=hashes.pop(),
+                source_sha256=external[1] if external and name in packages.names else digests[name],
                 cleanup=old is None and name in packages.names,
             )
         )
@@ -544,10 +627,11 @@ def uninstall_plan(
 
 
 def verify_packages(io: WorkerThreadIO, plan: Plan) -> Result:
+    versions = installed_versions(io, (row.identity for row in plan.resources))
     good = bool(plan.resources) and all(
-        (installed(io, row.identity) is None)
+        (versions[row.identity] is None)
         if row.effect == ResourceEffect.REMOVE
-        else (row.after is not None and installed(io, row.identity) == row.after)
+        else (row.after is not None and versions[row.identity] == row.after)
         for row in plan.resources
     )
     return Result.observed(

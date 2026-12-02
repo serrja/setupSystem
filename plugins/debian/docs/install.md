@@ -55,6 +55,8 @@ System changes require a matching distribution, release, codename and architectu
 
 Open the plugin that owns the program. For example, **Hyprland** manages the compositor session, **Waybar** manages the panel and **Greeter** manages graphical login. Preview the selected action to review its package changes before applying them. Debian package operations use signed APT metadata and recheck the approved closure and installed state. A failed transaction can leave some packages installed. Check its result and Debian's package logs before retrying. [Desktop login](../../greeter/docs/desktop_login.md) · [Recovery](../../../docs/recovery.md)
 
+Package preview runs once against a temporary APT cache. It reads one bounded dpkg snapshot and requests exact version and SHA256 metadata in bounded batches. The preview remains read-only for installed packages. A slow package-index update can continue while its worker sends transport heartbeats; the total read-only deadline still applies.
+
 ## ⚙️ Regional settings
 
 Timezone, locale and keyboard each have their own field. An empty field preserves the corresponding system value. **Inspect** refreshes suggestions from installed zoneinfo, Debian's UTF-8 locale list and XKB rules. The plan compares each selection with the active system and includes any required Debian packages.
