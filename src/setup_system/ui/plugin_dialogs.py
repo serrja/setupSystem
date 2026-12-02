@@ -3,12 +3,30 @@
 from typing import ClassVar
 
 from pydantic import SecretStr
+from setup_system_sdk.contracts.enums.permissions import AuthorizationMethod
 from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import BindingType
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Select, Static
+
+from setup_system.application.authorization import AuthorizationRequest
+
+
+def authorization_label(request: AuthorizationRequest) -> str:
+    """Show the password owner declared by the installed native executor."""
+    password = {
+        AuthorizationMethod.SUDO: (
+            "sudo: password for the user running setup-system "
+            "(unless sudo policy requires the root password)."
+        ),
+        AuthorizationMethod.SU: "su: root account password.",
+    }[request.executor.authorization_method]
+    return (
+        f"Authorize {request.executor.plugin_id} · {request.step_key}\n"
+        f"{password}\nOperation {request.operation_id}"
+    )
 
 
 class Confirm(ModalScreen[bool]):

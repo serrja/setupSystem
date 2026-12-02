@@ -7,6 +7,7 @@ from pydantic import Field
 
 from setup_system_sdk.contracts.common import ActionId, EntryName, Identifier, Inputs
 from setup_system_sdk.contracts.constraints import Digest
+from setup_system_sdk.contracts.enums.permissions import AuthorizationMethod
 from setup_system_sdk.contracts.operations import Executor, StepPlan
 from setup_system_sdk.contracts.transport import ExecuteRequest
 
@@ -41,6 +42,7 @@ class TrustedExecution(Inputs):
     manifest_path: Path
     definition: EntryName
     implementation: NativeImplementation | None
+    authorization_method: AuthorizationMethod
 
     plugin_id: Identifier
     version: str

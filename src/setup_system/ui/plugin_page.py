@@ -26,7 +26,7 @@ from setup_system.ui.error_presenter import ErrorPanel
 from setup_system.ui.features import Feature, declared_features
 from setup_system.ui.help import Help
 from setup_system.ui.operation_state import availability
-from setup_system.ui.plugin_dialogs import Confirm, Prompt, SecretPrompt
+from setup_system.ui.plugin_dialogs import Confirm, Prompt, SecretPrompt, authorization_label
 from setup_system.ui.schema_fields import SchemaForm
 
 
@@ -230,10 +230,7 @@ class PluginPage(VerticalScroll):
             await area.mount(form)
 
     async def authorize(self, request: AuthorizationRequest) -> SecretBytes | None:
-        prompt = SecretPrompt(
-            f"Authorize {request.executor.plugin_id} · {request.step_key}\n"
-            f"Operation {request.operation_id}"
-        )
+        prompt = SecretPrompt(authorization_label(request))
         secret = await prompt.ask(self.app)
         return SecretBytes(secret.get_secret_value().encode()) if secret else None
 

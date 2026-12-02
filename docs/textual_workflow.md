@@ -8,6 +8,8 @@ Open `setup-system` in a terminal as the desktop user. The catalog shows reviewe
 
 When a bundled descriptor differs from an active extension, the catalog marks **update available** and its page offers **Review available update**. Review the descriptor digest and wheels before activation. The previous generation remains available for retained operations. Updating the Debian package does not silently replace the user's active Debian provider; review its available update before retrying actions that require `system.packages` or `system.platform`.
 
+The authorization field names the native method declared by the installed executor. For `sudo`, enter the password requested for the account running setup-system; this is usually that account's login password, but sudo policy may require the root password. For `su`, enter the root account password. The prompt belongs to the confirmed operation and is not a plugin settings field.
+
 A plugin page shows Settings only when it declares fields, Save only when a field can be edited, and Actions only when it declares actions. Accounts actions come from the same validated manifest. An unsupported control is absent. A temporarily blocked action remains visible with its missing capability and compatible provider candidates. Select and activate that provider explicitly before previewing again.
 
 Read-only actions run without Apply. Manual actions show instructions for an official client. Mutations require Preview, a confirmed plan and Apply. A `NO_CHANGES` plan without steps has no Apply action. Operation progress remains bound to the runtime operation ID if you switch pages. Cancel requests use that ID and wait for the executor's safe boundary. [Architecture](architecture.md) · [Recovery](recovery.md)
