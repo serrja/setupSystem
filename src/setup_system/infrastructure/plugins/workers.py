@@ -40,6 +40,7 @@ from setup_system_sdk.contracts.transport import (
 from setup_system_sdk.ports.process import ProcessPort, ProcessSpec
 from setup_system_sdk.runtime.context import ProviderCall
 from setup_system_sdk.runtime.protocol import (
+    HEARTBEAT_CODE,
     CancelMessage,
     EventMessage,
     Exchange,
@@ -74,6 +75,7 @@ class ProtocolPipe(ByteReceiveStream):
 class WorkerExit:
     spec: ProcessSpec | None = None
     child: Process | None = None
+    idle_timeout: float | None = None
 
 
 @contextmanager
@@ -105,7 +107,13 @@ def transport_errors(request: Request, log: ProcessLog, execution: WorkerExit) -
                         cwd=clean(str(spec.cwd), log.secrets) if spec.cwd else None,
                         exit_code=status if status is not None and status >= 0 else None,
                         signal=-status if status is not None and status < 0 else None,
-                        timeout=spec.timeout if timed_out else None,
+                        timeout=(
+                            execution.idle_timeout
+                            if execution.idle_timeout is not None
+                            else spec.timeout
+                        )
+                        if timed_out
+                        else None,
                     )
                 }
             )
@@ -321,8 +329,17 @@ class WorkerClient:
                                 if cancel:
                                     tasks.start_soon(cancel_worker, cancel)
                                 while True:
-                                    with anyio.fail_after(None if execute else self.idle_timeout):
-                                        frame = await stream.receive_until(b"\n", LIMIT)
+                                    try:
+                                        with anyio.fail_after(
+                                            None if execute else self.idle_timeout
+                                        ):
+                                            frame = await stream.receive_until(b"\n", LIMIT)
+                                    except TimeoutError as error:
+                                        execution.idle_timeout = self.idle_timeout
+                                        raise TimeoutError(
+                                            "Worker sent no protocol message for "
+                                            f"{self.idle_timeout:g} seconds"
+                                        ) from error
                                     message = exchange.decode(frame + b"\n")
                                     if isinstance(message, ReplyMessage):
                                         reply = message.payload
@@ -334,6 +351,8 @@ class WorkerClient:
                                         tasks.cancel_scope.cancel()
                                         break
                                     if isinstance(message, EventMessage):
+                                        if message.payload.message_code == HEARTBEAT_CODE:
+                                            continue
                                         if message.payload.message_code == "authorize":
                                             if native is None or writer is None:
                                                 raise ValueError(

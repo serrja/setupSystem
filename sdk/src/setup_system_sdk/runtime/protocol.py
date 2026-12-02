@@ -13,6 +13,8 @@ from setup_system_sdk.contracts.transport import LIMIT, ExecuteRequest, Reply, R
 
 EXCHANGE_LIMIT = 8 * LIMIT
 CALL_LIMIT = 32
+HEARTBEAT_CODE = "worker_heartbeat"
+HEARTBEAT_INTERVAL_SECONDS = 15.0
 
 
 class Envelope(Inputs):

@@ -1773,7 +1773,7 @@ requires-dist = [
 
 [[package]]
 name = "setup-system-plugin-debian"
-version = "3.0.0"
+version = "3.0.1"
 source = { editable = "plugins/debian" }
 dependencies = [
     { name = "ansible-core" },
@@ -2046,7 +2046,7 @@ requires-dist = [
 
 [[package]]
 name = "setup-system-sdk"
-version = "4.0.0"
+version = "4.0.1"
 source = { editable = "sdk" }
 dependencies = [
     { name = "anyio" },

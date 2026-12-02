@@ -1,7 +1,7 @@
 """Plan package transactions against installed catalogs and verify exact versions."""
 
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, cast
 
 import anyio
 from setup_system_debian_platform.packages import PackageAction
@@ -84,8 +84,11 @@ class PackageProvider:
         params = PackageRequest.model_validate(request.payload)
         if params.inventory:
             return {
-                "installed": await anyio.to_thread.run_sync(
-                    lambda: {name: apt.installed(context.io, name) for name in params.inventory}
+                "installed": cast(
+                    Values,
+                    await anyio.to_thread.run_sync(
+                        lambda: apt.installed_versions(context.io, params.inventory)
+                    ),
                 )
             }
         if params.evidence is not None:
@@ -104,8 +107,6 @@ class PackageProvider:
         if params.evidence is not None or params.inventory:
             raise ValueError("Unexpected readback evidence during planning")
         reviewed = await anyio.to_thread.run_sync(proposal, context.io, params, context.holdings)
-        if reviewed.outcome not in {Outcome.READY, Outcome.NO_CHANGES}:
-            raise ValueError(reviewed.summary)
         return StepPlan(
             step_key=request.step_key,
             executor=context.executor,
