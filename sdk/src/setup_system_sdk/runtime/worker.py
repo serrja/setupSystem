@@ -47,6 +47,8 @@ from setup_system_sdk.contracts.transport import (
 from setup_system_sdk.runtime.context import PluginContext
 from setup_system_sdk.runtime.methods import ContractError, WorkerSession
 from setup_system_sdk.runtime.protocol import (
+    HEARTBEAT_CODE,
+    HEARTBEAT_INTERVAL_SECONDS,
     MESSAGES,
     CancelMessage,
     EventMessage,
@@ -325,6 +327,11 @@ async def serve(mode: WorkerMode, output: int, native_fd: int | None = None) -> 
                 raise ValueError("Expected provider facts")
             return response.payload
 
+    async def heartbeat() -> None:
+        while True:
+            await anyio.sleep(HEARTBEAT_INTERVAL_SECONDS)
+            await emit(ActionEvent(phase=EventPhase.PREPARED, message_code=HEARTBEAT_CODE))
+
     async with (
         download_session() as downloads,
         incoming,
@@ -332,46 +339,51 @@ async def serve(mode: WorkerMode, output: int, native_fd: int | None = None) -> 
         anyio.create_task_group() as tasks,
     ):
         tasks.start_soon(receive)
-        try:
-            if request.executor is None or request.operation_id is None:
-                raise ContractError(ErrorCode.INVALID_REQUEST, "Operation identity required")
-            context = PluginContext(
-                request.operation_id,
-                request.executor,
-                cancelled,
-                emit,
-                call,
-                holdings=requested_holdings(request),
-                native_call=native if native_fd is not None else None,
-                processes=processes,
-                downloads=downloads,
-            )
-            with scope:
-                reply = await dispatch(request, mode, context)
-            if scope.cancel_called:
-                raise ContractError(
-                    ErrorCode.UNKNOWN_OUTCOME,
-                    "Execution stopped. Inspect the operation before retrying.",
+        async with anyio.create_task_group() as liveness:
+            if mode is not WorkerMode.EXECUTE:
+                liveness.start_soon(heartbeat)
+            try:
+                if request.executor is None or request.operation_id is None:
+                    raise ContractError(ErrorCode.INVALID_REQUEST, "Operation identity required")
+                context = PluginContext(
+                    request.operation_id,
+                    request.executor,
+                    cancelled,
+                    emit,
+                    call,
+                    holdings=requested_holdings(request),
+                    native_call=native if native_fd is not None else None,
+                    processes=processes,
+                    downloads=downloads,
                 )
-        except Exception as exc:
-            report = failure_report(
-                exc,
-                stage=request.method.value,
-                component=request.plugin_id,
-                action_id=requested_action(request),
-                operation_id=request.operation_id,
-                generation=request.executor.generation if request.executor else None,
-                release_digest=request.executor.release_digest if request.executor else None,
-                secrets=secret_values(request.model_dump()),
-                default_code=exc.code
-                if isinstance(exc, ContractError)
-                else ErrorCode.WORKER_FAILED,
-            )
-            if cancelled.is_set():
-                report = report.model_copy(update={"cancelled": True})
-            if isinstance(exc, ContractError):
-                report = report.model_copy(update={"field": exc.field})
-            reply = FailureReply(error=report)
+                with scope:
+                    reply = await dispatch(request, mode, context)
+                if scope.cancel_called:
+                    raise ContractError(
+                        ErrorCode.UNKNOWN_OUTCOME,
+                        "Execution stopped. Inspect the operation before retrying.",
+                    )
+            except Exception as exc:
+                report = failure_report(
+                    exc,
+                    stage=request.method.value,
+                    component=request.plugin_id,
+                    action_id=requested_action(request),
+                    operation_id=request.operation_id,
+                    generation=request.executor.generation if request.executor else None,
+                    release_digest=request.executor.release_digest if request.executor else None,
+                    secrets=secret_values(request.model_dump()),
+                    default_code=exc.code
+                    if isinstance(exc, ContractError)
+                    else ErrorCode.WORKER_FAILED,
+                )
+                if cancelled.is_set():
+                    report = report.model_copy(update={"cancelled": True})
+                if isinstance(exc, ContractError):
+                    report = report.model_copy(update={"field": exc.field})
+                reply = FailureReply(error=report)
+            finally:
+                liveness.cancel_scope.cancel()
         reply = diagnostic_reply(reply, request, first.request_id)
         await send(ReplyMessage(request_id=first.request_id, payload=reply))
         tasks.cancel_scope.cancel()

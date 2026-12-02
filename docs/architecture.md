@@ -14,6 +14,8 @@ Each worker method decodes its own request and reply. Action dispatch uses the r
 
 The SDK's `contracts` package owns requests, replies, plans, receipts, resources and failure reports. The `runtime` package binds actions and capabilities and runs worker sessions. `operations.files` implements planning, publication, readback and restoration of managed files. The `ports` package describes IO, receipt and provider interfaces. Concrete process, download and POSIX implementations live in `adapters`. Plugin configuration resolves through `configuration.settings`.
 
+Read-only workers send transport heartbeats while a handler is busy. The host excludes them from user events and retains a separate total request deadline; an idle timeout report identifies the shorter period without protocol output. A delegated action obtains one reviewed provider step for preview, and native execution rechecks the approved package closure at the privilege boundary.
+
 Each flat plugin distribution owns its action definition, settings, capabilities, resources and reference. Greeter owns desktop appearance support, Foot owns its terminal client, Debian owns the platform support and privileged executor, and Python owns its toolchain generation store. [Plugin authoring](plugin_authoring.md)
 
 ## 🔍 Failure presentation

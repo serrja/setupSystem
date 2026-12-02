@@ -4,21 +4,29 @@ import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 from typing import Annotated
 
 import typer
+from packaging.utils import canonicalize_name
+
+
+def built_wheel(dist: Path, project: Path) -> Path:
+    metadata = tomllib.loads(project.read_text())["project"]
+    name = canonicalize_name(metadata["name"]).replace("-", "_")
+    version = metadata["version"]
+    matches = tuple(dist.glob(f"{name}-{version}-*.whl"))
+    if len(matches) != 1:
+        raise ValueError(f"Expected one built wheel for {name} {version}")
+    return matches[0]
 
 
 def main(dist: Annotated[Path, typer.Argument()]) -> None:
     dist = dist.resolve()
     checker = Path(__file__).with_name("verify-installed.py").resolve()
-    (sdk,) = dist.glob("setup_system_sdk-*.whl")
-    (host,) = [
-        p
-        for p in dist.glob("setup_system-*.whl")
-        if p != sdk and p.name.split("-")[0] == "setup_system"
-    ]
+    sdk = built_wheel(dist, Path("sdk/pyproject.toml"))
+    host = built_wheel(dist, Path("pyproject.toml"))
     with tempfile.TemporaryDirectory() as temp:
         cwd = Path(temp)
         python = cwd / "venv/bin/python"
