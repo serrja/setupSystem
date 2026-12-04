@@ -114,6 +114,8 @@ def transport_errors(request: Request, log: ProcessLog, execution: WorkerExit) -
                         )
                         if timed_out
                         else None,
+                        stdout=log.recent_output("stdout"),
+                        stderr=log.recent_output("stderr"),
                     )
                 }
             )

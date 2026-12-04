@@ -18,7 +18,7 @@ Read-only actions run without Apply. Manual actions show instructions for an off
 
 When an operation fails, the catalog or plugin page immediately displays its diagnostic report. Scroll the panel to read the cause chain, stack locations, command output and any recovery instructions. Text remains selectable. Progress updates preserve the current failure until you start another action. A command-line failure prints the same report on standard error and exits with a nonzero status.
 
-A process report includes its cleaned arguments, working directory and exit status, signal or timeout when available. Installation and worker logs are drained concurrently into private files under the XDG state directory at `setup-system/diagnostics`. The renderer reads them automatically. Each stream has an 8 MiB disk quota. A storage error or exhausted quota appears alongside the retained output. Logs survive removal of a failed generation. The diagnostic ID identifies the corresponding entry in `failures.jsonl`.
+A process report includes its cleaned arguments, working directory and exit status, signal or timeout when available. On failure it shows a bounded, sanitized excerpt and a cause summary before the complete retained output and stack. Installation and worker logs are drained concurrently into private files under the XDG state directory at `setup-system/diagnostics`. The renderer reads them automatically. Each stream has an 8 MiB disk quota. A storage error or exhausted quota appears alongside the retained output. Logs survive removal of a failed generation. The diagnostic ID identifies the corresponding entry in `failures.jsonl`.
 
 | Code | Safe next step |
 | --- | --- |

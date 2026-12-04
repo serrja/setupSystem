@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "setup-system-sdk"
-version = "4.1.0"
+version = "4.1.1"
 description = "Contracts, worker runtime and shared tools for setupSystem plugins"
 requires-python = ">=3.12"
 license = "MIT"
