@@ -843,6 +843,7 @@ def verify_hook(io: WorkerThreadIO, stage: Path, approval: Approval) -> None:
         if not line.strip():
             break
     seen: set[tuple[str, str]] = set()
+    unpacked: dict[str, list[str]] = {}
     arch, supported = current_target(io)
     if not supported:
         raise ValueError("Unsupported native package architecture")
@@ -866,32 +867,32 @@ def verify_hook(io: WorkerThreadIO, stage: Path, approval: Approval) -> None:
                 raise ValueError("Unapproved dpkg removal")
             seen.add((name, "remove"))
             continue
-        if (
-            resource is None
-            or resource.after is None
-            or direction not in {"<", "="}
-            or native_arch not in {arch, "all"}
-        ):
+        if resource is None or resource.after is None or native_arch not in {arch, "all"}:
             raise ValueError("Unapproved dpkg action")
-        version, checksum = resource.after, resource.source_sha256
+        # APT describes both unpack and configure before running dpkg, so both
+        # rows report the same current and selected versions and architectures.
+        old_arches = {"-"} if resource.before is None else {native_arch, "all"}
+        if (
+            old != (resource.before or "-")
+            or selected != resource.after
+            or direction != "<"
+            or old_arch not in old_arches
+        ):
+            raise ValueError(f"Unapproved dpkg version or architecture transition for {name}")
+        checksum = resource.source_sha256
         if not checksum:
             raise ValueError("Missing confirmed archive digest")
         phase = "configure" if action == "**CONFIGURE**" else "install"
-        if (
-            selected != version
-            or (name, phase) in seen
-            or (
-                phase == "configure"
-                and (old != version or direction != "=" or old_arch != native_arch)
-            )
-            or (phase == "install" and old != "-" and old_arch not in {native_arch, "all"})
-        ):
-            raise ValueError("Changed version or duplicate dpkg action")
-        if phase == "install":
+        if (name, phase) in seen:
+            raise ValueError(f"Duplicate dpkg {phase} action for {name}")
+        transition = fields[1:-1]
+        if phase == "configure":
+            if unpacked.get(name) != transition:
+                raise ValueError(f"dpkg configure does not match the reviewed unpack for {name}")
+        else:
             path = Path(action)
             if (
-                old != (resource.before or "-")
-                or not (path.is_relative_to(stage / "archives") or path.parent == stage)
+                not (path.is_relative_to(stage / "archives") or path.parent == stage)
                 or path.suffix != ".deb"
             ):
                 raise ValueError("Unapproved dpkg input")
@@ -899,6 +900,7 @@ def verify_hook(io: WorkerThreadIO, stage: Path, approval: Approval) -> None:
             with path.open("rb") as archive:
                 if hashlib.file_digest(archive, "sha256").hexdigest() != checksum:
                     raise ValueError("Package archive no longer matches its signed index")
+            unpacked[name] = transition
         seen.add((name, phase))
     if seen != {
         (name, phase)
