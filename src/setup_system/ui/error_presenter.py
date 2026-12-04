@@ -4,7 +4,11 @@ import sys
 from collections.abc import Iterator
 
 from rich.text import Text
-from setup_system_sdk.adapters.failure_reporting import describe_failure
+from setup_system_sdk.adapters.failure_reporting import (
+    describe_causes,
+    describe_failure,
+    describe_traceback,
+)
 from setup_system_sdk.adapters.process_logs import diagnostic_directory, read_output
 from setup_system_sdk.adapters.redaction import clean
 from setup_system_sdk.contracts.enums.operation import Outcome
@@ -20,15 +24,19 @@ from setup_system.ui.diagnostic_view import WrappedRows
 
 
 def report_text(detail: FailureReport) -> Iterator[str]:
-    yield describe_failure(detail)
+    yield describe_failure(detail, include_traceback=False)
+    if detail.cause:
+        yield "\n" + describe_causes(detail.cause)
     for log in detail.logs:
-        for channel in ("stdout", "stderr"):
+        for channel in ("stderr", "stdout"):
             blocks = read_output(diagnostic_directory(), log, channel)
             first = next((part for part in blocks if part), "")
             if first:
                 yield "\n" + channel + "\n"
                 yield first
                 yield from blocks
+    if detail.cause:
+        yield "\n" + describe_traceback(detail.cause)
     for related in detail.related:
         yield "\n\n"
         yield from report_text(related)

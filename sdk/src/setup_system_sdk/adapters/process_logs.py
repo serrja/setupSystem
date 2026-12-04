@@ -27,6 +27,7 @@ from setup_system_sdk.ports.process import ProcessPort, ProcessSpec
 
 # Enforce a per-stream disk quota and continue draining once it is exhausted.
 STREAM_QUOTA = 8 * 1024 * 1024
+RECENT_OUTPUT_CHARS = 2048
 type Channel = Literal["stdout", "stderr"]
 
 # Begin incomplete so a crash or full disk cannot leave a truncated file marked complete.
@@ -74,6 +75,16 @@ class ProcessLog:
         self.secrets = secrets
         self.missing: dict[Channel, str] = {}
         self.written: set[Channel] = set()
+        self.recent: dict[Channel, str] = {}
+        self.recent_truncated: set[Channel] = set()
+
+    def recent_output(self, channel: Channel) -> str:
+        """Return a bounded sanitized excerpt for the immediate failure report."""
+        value = self.recent.get(channel, "")
+        if not value:
+            return ""
+        omitted = " (earlier output omitted)" if channel in self.recent_truncated else ""
+        return f"Recent {channel}{omitted}:\n{value}"
 
     def reference(self) -> OutputLog:
         return OutputLog(
@@ -106,7 +117,14 @@ class ProcessLog:
 
         def save(text: str) -> None:
             nonlocal remaining
-            if not text or channel in self.missing or writer is None:
+            if not text:
+                return
+            previous = self.recent.get(channel, "")
+            combined = previous + text
+            if len(combined) > RECENT_OUTPUT_CHARS:
+                self.recent_truncated.add(channel)
+            self.recent[channel] = combined[-RECENT_OUTPUT_CHARS:]
+            if channel in self.missing or writer is None:
                 return
             try:
                 data = text.encode()
@@ -130,8 +148,7 @@ class ProcessLog:
             await anyio.to_thread.run_sync(open_stream)
             try:
                 async for block in stream:
-                    if channel not in self.missing:
-                        await anyio.to_thread.run_sync(save, sanitizer.feed(block))
+                    await anyio.to_thread.run_sync(save, sanitizer.feed(block))
             except (OSError, anyio.BrokenResourceError, anyio.ClosedResourceError) as exc:
                 self.missing[channel] = f"Stream interrupted: {clean(str(exc), self.secrets)}"
             finally:
@@ -212,6 +229,8 @@ async def run_logged(runner: ProcessPort, spec: ProcessSpec, *, folder: Path, st
             exit_code=status if status is not None and status >= 0 else None,
             signal=-status if status is not None and status < 0 else None,
             timeout=spec.timeout if isinstance(exc, TimeoutError) else None,
+            stdout=log.recent_output("stdout"),
+            stderr=log.recent_output("stderr"),
         )
         raise OperationError(
             report.model_copy(update={"process": process, "logs": (log.reference(),)})
