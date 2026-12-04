@@ -6,7 +6,7 @@
   "revision": 2,
   "sdk": "<5,>=4.1.1",
   "entry_point": "setup_plugin_debian.definition:definition",
-  "version": "3.0.5",
+  "version": "3.0.6",
   "source": "https://github.com/serrja/setupSystem",
   "permissions": [
     "remove-preexisting",

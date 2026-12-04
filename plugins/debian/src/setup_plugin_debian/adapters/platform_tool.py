@@ -108,3 +108,7 @@ def main() -> None:
 
         typer.echo(describe_failure(failure_report(exc, stage="native_execution")), err=True)
         raise SystemExit(1) from exc
+
+
+if __name__ == "__main__":
+    main()
