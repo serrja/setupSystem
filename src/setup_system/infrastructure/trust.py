@@ -9,15 +9,19 @@ from pathlib import Path
 
 import anyio
 from anyio.abc import Process
-from pydantic import SecretBytes
+from pydantic import SecretBytes, ValidationError
 from setup_system_sdk.adapters.failure_reporting import failure_report
 from setup_system_sdk.adapters.posix.system_paths import protected
 from setup_system_sdk.adapters.process_logs import ProcessLog, diagnostic_directory
 from setup_system_sdk.adapters.redaction import secret_values
 from setup_system_sdk.contracts.enums.errors import ErrorCode
 from setup_system_sdk.contracts.enums.operation import CancellationPolicy, WorkerMethod
-from setup_system_sdk.contracts.failures import FailureReport, OperationError
-from setup_system_sdk.contracts.native_execution import NativeRequest, ProviderBinding
+from setup_system_sdk.contracts.failures import FailureReport, OperationError, ProcessDetails
+from setup_system_sdk.contracts.native_execution import (
+    NativeFailureReply,
+    NativeRequest,
+    ProviderBinding,
+)
 from setup_system_sdk.contracts.native_execution import TrustedExecution as TrustedExecution
 from setup_system_sdk.contracts.operations import Executor, Receipt, Snapshot, StepPlan
 from setup_system_sdk.contracts.transport import LIMIT, ExecuteRequest
@@ -190,14 +194,20 @@ class NativeLauncher:
                     *secret_values(snapshot.model_dump()),
                 ),
             )
+            status: int | None = None
             try:
                 result = await self.runner.run(
                     spec, request, cancel=cancel, stderr_sink=partial(log.drain, channel="stderr")
                 )
+                status = result.returncode
                 if result.returncode:
-                    raise subprocess.CalledProcessError(
-                        result.returncode, spec.argv, output=result.stdout
-                    )
+                    try:
+                        reported = NativeFailureReply.model_validate_json(result.stdout)
+                    except ValidationError:
+                        raise subprocess.CalledProcessError(
+                            result.returncode, spec.argv, output=result.stdout
+                        ) from None
+                    raise OperationError(reported.report)
                 receipt = Receipt.model_validate_json(result.stdout)
                 receipt.validate_for(snapshot.operation_id, step)
                 return receipt
@@ -212,8 +222,34 @@ class NativeLauncher:
                     release_digest=step.executor.release_digest,
                     secrets=log.secrets,
                 )
+                recent = log.recent_output("stderr")
+                if detail.process and recent and not detail.process.stderr:
+                    detail = detail.model_copy(
+                        update={"process": detail.process.model_copy(update={"stderr": recent})}
+                    )
+                elif detail.process is None and status is not None and status != 0:
+                    detail = detail.model_copy(
+                        update={
+                            "process": ProcessDetails(
+                                argv=spec.argv,
+                                cwd=str(spec.cwd) if spec.cwd else None,
+                                exit_code=status if status >= 0 else None,
+                                signal=-status if status < 0 else None,
+                                stderr=recent,
+                            )
+                        }
+                    )
                 raise OperationError(
-                    detail.model_copy(update={"logs": (log.reference(),)})
+                    detail.model_copy(
+                        update={
+                            "operation_id": snapshot.operation_id,
+                            "plugin_id": step.executor.plugin_id,
+                            "action_id": snapshot.action_id,
+                            "generation": step.executor.generation,
+                            "release_digest": step.executor.release_digest,
+                            "logs": (*detail.logs, log.reference()),
+                        }
+                    )
                 ) from exc
         finally:
             os.close(reader)

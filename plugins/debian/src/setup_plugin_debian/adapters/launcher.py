@@ -14,6 +14,7 @@ from typing import Annotated
 
 import anyio
 import typer
+from setup_system_sdk.adapters.failure_reporting import failure_report
 from setup_system_sdk.adapters.posix.system_paths import protected
 from setup_system_sdk.adapters.redaction import secret_values
 from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
@@ -23,7 +24,11 @@ from setup_system_sdk.contracts.enums.errors import ErrorCode
 from setup_system_sdk.contracts.enums.operation import Outcome, ProviderMethod, WorkerMethod
 from setup_system_sdk.contracts.failures import FailureReport, OperationError
 from setup_system_sdk.contracts.manifests import Manifest
-from setup_system_sdk.contracts.native_execution import NativeRequest, TrustedExecution
+from setup_system_sdk.contracts.native_execution import (
+    NativeFailureReply,
+    NativeRequest,
+    TrustedExecution,
+)
 from setup_system_sdk.contracts.operations import ActionEvent, Receipt, Result, Snapshot, StepPlan
 from setup_system_sdk.contracts.providers import CapabilityRequest
 from setup_system_sdk.contracts.transport import LIMIT
@@ -323,15 +328,85 @@ def main() -> None:
         os.close(descriptor)
 
 
+def write_child_failure(request_path: Path, report: FailureReport) -> None:
+    """Return the inner executor's sanitized failure through its private request directory."""
+    directory = request_path.parent
+    info = directory.lstat()
+    if (
+        request_path.name != "request"
+        or not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+    ):
+        raise ValueError("Native failure report requires a private request directory")
+    payload = NativeFailureReply(kind="failure", version="1", report=report).model_dump_json()
+    raw = payload.encode()
+    if len(raw) > LIMIT:
+        raise ValueError("Native failure report exceeds the machine message limit")
+    descriptor = os.open(
+        directory / "failure", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+    )
+    with os.fdopen(descriptor, "wb") as stream:
+        if stream.write(raw) != len(raw):
+            raise OSError("Incomplete native failure report")
+        stream.flush()
+
+
 @cli.callback(invoke_without_command=True)
 def dispatch(
     authorization_fd: Annotated[int | None, typer.Option("--authorization-fd")] = None,
     perform_request: Annotated[tuple[Path, str] | None, typer.Option("--perform")] = None,
 ) -> None:
     stopped = Event()
+    report_secrets: list[str] = []
     previous = signal.signal(signal.SIGUSR1, lambda *_: stopped.set())
     try:
-        anyio.run(native_call, lambda io: _dispatch(io, authorization_fd, perform_request, stopped))
+        try:
+            anyio.run(
+                native_call,
+                lambda io: _dispatch(
+                    io, authorization_fd, perform_request, stopped, report_secrets
+                ),
+            )
+        except Exception as exc:
+            if authorization_fd is not None:
+                try:
+                    print(
+                        NativeFailureReply(
+                            kind="failure",
+                            version="1",
+                            report=failure_report(
+                                exc,
+                                stage="native_execution",
+                                secrets=tuple(report_secrets),
+                            ),
+                        ).model_dump_json(),
+                        flush=True,
+                    )
+                except OSError:
+                    # Preserve the primary exception if the machine channel closed.
+                    pass
+            elif perform_request is not None:
+                try:
+                    report = failure_report(
+                        exc,
+                        stage="native_execution",
+                        secrets=tuple(report_secrets),
+                    )
+                    write_child_failure(
+                        perform_request[0],
+                        report,
+                    )
+                except (OSError, ValueError):
+                    # The terminal remains the fallback if the private reply is unavailable.
+                    pass
+                else:
+                    try:
+                        typer.echo(f"Error [{report.code.value}] {report.message}", err=True)
+                    except OSError:
+                        pass
+                    raise SystemExit(1) from exc
+            raise
     finally:
         signal.signal(signal.SIGUSR1, previous)
 
@@ -341,6 +416,7 @@ def _dispatch(
     authorization_fd: int | None,
     perform_request: tuple[Path, str] | None,
     stopped: Event,
+    report_secrets: list[str],
 ) -> None:
     """Accept exactly one approved native execution request."""
     if (authorization_fd is None) == (perform_request is None):
@@ -348,9 +424,16 @@ def _dispatch(
     if authorization_fd is not None:
         with os.fdopen(authorization_fd, "rb", buffering=0) as secret:
             response = secret.read(1025)
+        report_secrets.append(response.decode("utf-8", "replace"))
         raw = sys.stdin.buffer.read(LIMIT + 1)
         if len(raw) > LIMIT:
             raise ValueError("Oversized native request")
+        try:
+            approved = NativeRequest.model_validate_json(raw)
+        except ValueError:
+            pass
+        else:
+            report_secrets.extend(secret_values(approved.model_dump()))
         print(launch(io, raw, response, stopped).model_dump_json())
         return
     assert perform_request is not None
@@ -361,6 +444,12 @@ def _dispatch(
         raw = stream.read(LIMIT + 1)
     if len(raw) > LIMIT or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("Native request changed")
+    try:
+        approved = NativeRequest.model_validate_json(raw)
+    except ValueError:
+        pass
+    else:
+        report_secrets.extend(secret_values(approved.model_dump()))
     perform(io, raw)
 
 

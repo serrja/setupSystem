@@ -230,7 +230,32 @@ def failure_report(
     )
 
 
-def describe_failure(detail: FailureReport) -> str:
+def describe_causes(cause: Cause) -> str:
+    lines = ["Causes"]
+
+    def visit(item: Cause, indent: str) -> None:
+        lines.append(f"{indent}{item.exception}: {item.message}")
+        for child in item.causes:
+            visit(child, indent + "  ")
+
+    visit(cause, "")
+    return "\n".join(lines)
+
+
+def describe_traceback(cause: Cause) -> str:
+    lines = ["Traceback"]
+
+    def trace(item: Cause, indent: str) -> None:
+        lines.append(f"{indent}{item.exception}: {item.message}")
+        lines.extend(f"{indent}  {frame}" for frame in item.frames)
+        for child in item.causes:
+            trace(child, indent + "  ")
+
+    trace(cause, "")
+    return "\n".join(lines)
+
+
+def describe_failure(detail: FailureReport, *, include_traceback: bool = True) -> str:
     lines = [f"Error [{detail.code.value}] {detail.message}"]
     for title, value in (
         ("Stage", detail.stage),
@@ -270,15 +295,8 @@ def describe_failure(detail: FailureReport) -> str:
             if value:
                 lines.extend((label, value))
 
-    def trace(cause: Cause, indent: str) -> None:
-        lines.append(f"{indent}{cause.exception}: {cause.message}")
-        lines.extend(f"{indent}  {frame}" for frame in cause.frames)
-        for child in cause.causes:
-            trace(child, indent + "  ")
-
-    if detail.cause:
-        lines.append("Traceback")
-        trace(detail.cause, "")
+    if detail.cause and include_traceback:
+        lines.append(describe_traceback(detail.cause))
     if detail.diagnostic_id:
         lines.append(f"Diagnostic ID: {detail.diagnostic_id}")
     return "\n".join(lines)
