@@ -132,6 +132,22 @@ def verify_locked_runtime(archive: Path, stage: Path) -> None:
             env=environment,
         )
         if role == "native":
+            output = subprocess.check_output(
+                [
+                    str(target / "bin/python"),
+                    "-I",
+                    "-B",
+                    "-m",
+                    "setup_plugin_debian.adapters.platform_tool",
+                    "boot",
+                ],
+                cwd=stage,
+                env=environment,
+                timeout=30,
+            )
+            boot = json.loads(output)
+            if not isinstance(boot, str) or not re.fullmatch(r"[a-f0-9]{64}", boot):
+                raise ValueError("The installed platform helper returned an invalid boot identity")
             subprocess.run(
                 [
                     str(target / "bin/python"),
