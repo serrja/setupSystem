@@ -1,13 +1,12 @@
 """Debian platform availability and package management capabilities."""
 
+from __future__ import annotations
+
 import anyio
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Result
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_debian.adapters.platform import current_target
+from setup_system.sdk.plugins import ActionServices, Outcome, PluginContext, Result
+from setup_system.sdk.settings import PluginSettings
 
 
 class PluginActions(ActionServices):

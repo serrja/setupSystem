@@ -3,23 +3,20 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import subprocess
 import tempfile
-from dataclasses import dataclass
 from importlib.resources import files as package_files
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.resources import FileResourceKind, ResourceOwnership
-from setup_system_sdk.contracts.file_receipts import FileState
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.operations.files.file_publication import observe
-from setup_system_sdk.operations.files.managed_files import apply_files
-from setup_system_sdk.operations.files.user_storage import checked_directory, inside_home
+from setup_plugin_linux.files.file_publication import FileState, observe
+from setup_plugin_linux.files.managed_files import apply_files
+from setup_plugin_linux.files.user_storage import checked_directory, inside_home
+
+from setup_system.sdk.paths import PathService
+from setup_system.sdk.plugins import FileResourceKind, Inputs, Resource, ResourceOwnership
+from setup_system.sdk.processes import ThreadIO
 
 
 class NamedIdentity(Inputs):
@@ -82,22 +79,21 @@ class Identity(NamedIdentity):
         return value
 
 
-def git_config(io: WorkerThreadIO, path: Path, *args: str, missing: bool = False) -> str:
+def git_config(io: ThreadIO, path: Path, *args: str, missing: bool = False) -> str:
     result = io.command(
         ["/usr/bin/git", "config", "--file", str(path), "--no-includes", *args],
         timeout=10,
         check=False,
         max_output_bytes=8192,
         stdin=subprocess.DEVNULL,
-        env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home())},
+        env={"PATH": "/usr/bin:/bin", "HOME": str(PathService().current_user().home)},
     )
     if result.returncode and not (missing and result.returncode == 1):
         result.check_returncode()
     return result.stdout.removesuffix("\n")
 
 
-@dataclass(frozen=True)
-class Edit:
+class Edit(Inputs):
     path: Path
     state: FileState | None
     content: bytes
@@ -122,10 +118,10 @@ class Style(Inputs):
 
 
 def style_changes(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> list[Edit]:
-    config = inside_home(Path.home() / ".gitconfig")
-    root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    config = inside_home(PathService().current_user().home / ".gitconfig")
+    root = PathService().current_user().config_dir
     fragment = inside_home(root / "git/setup-system-style.inc")
     content = (
         Path(str(package_files("setup_plugin_git").joinpath("resources"))) / "style.inc"
@@ -147,16 +143,19 @@ def style_changes(
             not in git_config(io, file, "--get-all", "include.path", missing=True).splitlines()
         ):
             git_config(io, file, "--add", "include.path", str(fragment))
-        return [Edit(fragment, before, content), Edit(config, state, file.read_bytes())]
+        return [
+            Edit(path=fragment, state=before, content=content),
+            Edit(path=config, state=state, content=file.read_bytes()),
+        ]
 
 
-def configure(io: WorkerThreadIO, identity: Identity, *, attach: bool = True) -> list[Edit]:
+def configure(io: ThreadIO, identity: Identity, *, attach: bool = True) -> list[Edit]:
     directory = checked_directory(inside_home(identity.directory))
     if not directory.is_dir() or any(ch in str(directory) for ch in "*?[]\\\n\r"):
         raise ValueError("Choose an existing literal directory inside HOME")
-    root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    root = PathService().current_user().config_dir
     fragment = inside_home(root / "git" / "identities" / f"{identity.identity}.gitconfig")
-    global_file = inside_home(Path.home() / ".gitconfig")
+    global_file = inside_home(PathService().current_user().home / ".gitconfig")
     include = f"includeIf.gitdir:{directory}/.path"
     fields = {
         "user.name": identity.name,
@@ -201,11 +200,11 @@ def configure(io: WorkerThreadIO, identity: Identity, *, attach: bool = True) ->
                     git_config(io, staged, "--replace-all", "--", key, value)
                 if git_config(io, staged, "--get-all", "--", key) != value:
                     raise ValueError("Staged Git configuration failed readback")
-            edits.append(Edit(path, state, staged.read_bytes()))
+            edits.append(Edit(path=path, state=state, content=staged.read_bytes()))
     return edits
 
 
-def repository(io: WorkerThreadIO, path: Path) -> Path:
+def repository(io: ThreadIO, path: Path) -> Path:
     path = checked_directory(inside_home(path))
     if not (path / ".git").is_dir() or (path / ".git").is_symlink():
         raise ValueError("Select an ordinary checkout with its own Git directory")
@@ -215,7 +214,7 @@ def repository(io: WorkerThreadIO, path: Path) -> Path:
     return path
 
 
-def repo_git(io: WorkerThreadIO, repo: Path, *args: str) -> tuple[int, str]:
+def repo_git(io: ThreadIO, repo: Path, *args: str) -> tuple[int, str]:
     response = io.command(
         ["/usr/bin/git", "-C", str(repo), *args],
         timeout=10,
@@ -226,8 +225,8 @@ def repo_git(io: WorkerThreadIO, repo: Path, *args: str) -> tuple[int, str]:
     return response.returncode, response.stdout.removesuffix("\n")
 
 
-def author_fields(io: WorkerThreadIO, inputs: UseIdentity) -> dict[str, str]:
-    root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+def author_fields(io: ThreadIO, inputs: UseIdentity) -> dict[str, str]:
+    root = PathService().current_user().config_dir
     path = inside_home(root / "git" / "identities" / f"{inputs.identity}.gitconfig")
     if observe(path) is None:
         raise ValueError("Select an existing identity fragment")
@@ -255,7 +254,7 @@ def author_fields(io: WorkerThreadIO, inputs: UseIdentity) -> dict[str, str]:
     return fields
 
 
-def import_identity(io: WorkerThreadIO, selection: ImportIdentity) -> list[Edit]:
+def import_identity(io: ThreadIO, selection: ImportIdentity) -> list[Edit]:
     repo = repository(io, selection.repository)
     fields = {}
     for key in ("user.name", "user.email", "user.signingKey"):
@@ -276,7 +275,7 @@ def import_identity(io: WorkerThreadIO, selection: ImportIdentity) -> list[Edit]
     return edits
 
 
-def checkout_edits(io: WorkerThreadIO, selection: UseIdentity) -> list[Edit]:
+def checkout_edits(io: ThreadIO, selection: UseIdentity) -> list[Edit]:
     repo = repository(io, selection.repository)
     cfg = repo / ".git/config"
     state = observe(cfg)
@@ -293,10 +292,10 @@ def checkout_edits(io: WorkerThreadIO, selection: UseIdentity) -> list[Edit]:
         for key, value in author_fields(io, selection).items():
             if git_config(io, staged, "--get-all", "--", key, missing=True) != value:
                 git_config(io, staged, "--replace-all", "--", key, value)
-        return [Edit(cfg, state, staged.read_bytes())]
+        return [Edit(path=cfg, state=state, content=staged.read_bytes())]
 
 
-def verified_identity(io: WorkerThreadIO, selection: UseIdentity) -> bool:
+def verified_identity(io: ThreadIO, selection: UseIdentity) -> bool:
     repo = repository(io, selection.repository)
     return all(
         repo_git(io, repo, "config", "--includes", "--get", key) == (0, value)
@@ -304,8 +303,8 @@ def verified_identity(io: WorkerThreadIO, selection: UseIdentity) -> bool:
     )
 
 
-def publish(edits: list[Edit]) -> Path:
-    return apply_files(
+def publish(edits: list[Edit]) -> None:
+    apply_files(
         {edit.path: edit.content for edit in edits},
         expected={edit.path: edit.state for edit in edits},
         modes={edit.path: 0o600 for edit in edits if edit.state is None},

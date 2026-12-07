@@ -1,10 +1,10 @@
 # 🧩 Workstation applications
 
-Choose an extension to inspect its settings, supported actions and recovery options.
+Choose an extension to inspect its settings, supported actions.
 
 ## 🧩 Installed extensions
 
-Select a program in the catalog. Its Overview identifies the extension, and Check inspects the program on this machine. Save settings before requesting an action. Preview shows the resolved resources, warnings and required permissions for that action. Each extension includes offline Help and a reference generated from its models.
+Select a program in the catalog. Its Overview identifies the extension, and Check inspects the program on this machine. Save settings before requesting an action. Preview shows the resolved resources, warnings and required permissions for that action. Settings and input forms use the extension’s Pydantic models.
 
 | Plugin | Actions |
 | --- | --- |
@@ -18,6 +18,6 @@ Select a program in the catalog. Its Overview identifies the extension, and Chec
 
 ## 🧹 User data and removal
 
-Uninstall previews the application resources recorded as created. The ledger records the complete APT transaction. Uninstall removes directly requested packages created by this plugin. Additional libraries remain available to other consumers. Review candidates in the separate APT autoremove action. Repositories, Docker volumes, vault notes and other personal documents stay under user control. Open the plugin’s Help for its specific cleanup behavior.
+Uninstall previews the explicitly selected package names and the APT removal closure. APT changes are refused when the closure includes unselected packages. Review additional packages through the separate cleanup action. Repositories, Docker volumes, vault notes and other personal documents stay under user control.
 
 The program guides describe independent actions and the native steps required by external services. [Git identities](../plugins/git/docs/git_identities.md) · [Happ routing](../plugins/happ/docs/happ_guide.md) · [ChatGPT Desktop](../plugins/chatgpt/docs/chatgpt_guide.md).

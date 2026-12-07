@@ -1,21 +1,17 @@
 """Manage official Codex binaries, scoped configuration, and reviewed instructions."""
 
+from __future__ import annotations
+
 import shlex
 import shutil
 from pathlib import Path
 
+from setup_plugin_linux.files.file_publication import observe
+from setup_plugin_linux.posix.commands import command
 from setup_system_foot_terminal import user_terminal
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import FileResourceKind
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.operations.files.file_publication import observe
-from setup_system_sdk.runtime.bindings import ActionCall, bounded
 
 from setup_plugin_codex.models import Settings, SignIn
+from setup_system.sdk.plugins import ActionCall, Inputs, Outcome, Plan, Result, bounded, run_sync
 
 from . import release
 
@@ -24,18 +20,10 @@ def keyring_command(path: Path, *arguments: str) -> list[str]:
     return [str(path), "-c", 'cli_auth_credentials_store="keyring"', *arguments]
 
 
-def login_binary(holdings: tuple[Resource, ...]) -> Path | None:
+def login_binary() -> Path | None:
     path = release.binary()
     state = observe(path)
-    if state and any(
-        row.kind == FileResourceKind.FILE
-        and row.identity == str(path)
-        and row.after == state.sha256
-        and row.permissions == state.mode == 0o700
-        for row in holdings
-    ):
-        return path
-    return None
+    return path if state and state.mode == 0o700 else None
 
 
 def program() -> Path:
@@ -57,7 +45,7 @@ def check(call: ActionCall[Settings, Inputs]) -> Plan:
 
 @bounded
 def login_plan(call: ActionCall[Settings, SignIn]) -> Plan:
-    selected = login_binary(call.holdings)
+    selected = login_binary()
     if not selected:
         return Plan(
             outcome=Outcome.NEEDS_USER_ACTION,
@@ -81,7 +69,7 @@ def login_plan(call: ActionCall[Settings, SignIn]) -> Plan:
 
 @bounded
 def login(call: ActionCall[Settings, SignIn], plan: Plan) -> Result:
-    path = login_binary(call.holdings)
+    path = login_binary()
     if not path:
         return Result(outcome=Outcome.BLOCKED, message="Codex release identity changed")
     rc = user_terminal.run_native(call.io, keyring_command(path, "login"))
@@ -95,7 +83,7 @@ def login(call: ActionCall[Settings, SignIn], plan: Plan) -> Result:
 
 
 async def verify_login(call: ActionCall[Settings, SignIn], plan: Plan) -> Result:
-    path = await run_sync(login_binary, call.holdings)
+    path = await run_sync(login_binary)
     if not path:
         return Result(outcome=Outcome.BLOCKED, message="Codex release identity changed")
     rc, _ = await run_sync(
@@ -109,7 +97,7 @@ async def verify_login(call: ActionCall[Settings, SignIn], plan: Plan) -> Result
 
 @bounded
 def logout(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:
-    managed = login_binary(call.holdings)
+    managed = login_binary()
     argv = keyring_command(managed, "logout") if managed else [str(program()), "logout"]
     rc, _ = command(call.io, *argv)
     return Result(
@@ -129,7 +117,7 @@ def verify_logout(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:
 def account_guard(call: ActionCall[Settings, Inputs]) -> Plan | None:
     if not program().is_file():
         return Plan(outcome=Outcome.BLOCKED, summary="Install the official CLI first")
-    managed = login_binary(call.holdings)
+    managed = login_binary()
     argv = (
         keyring_command(managed, "login", "status")
         if managed

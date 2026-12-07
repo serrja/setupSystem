@@ -1,29 +1,31 @@
 """Prepare Ruff and basedpyright from compatible hashed binary wheels."""
 
-import re
+from __future__ import annotations
+
 import shutil
 import sys
-import tomllib
 from importlib.resources import files as package_files
 from pathlib import Path
 from typing import ClassVar
-from urllib.parse import unquote, urlsplit
 
-from packaging.markers import Marker
-from packaging.tags import sys_tags
-from packaging.utils import canonicalize_name, parse_wheel_filename
-from packaging.version import Version
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.runtime.context import PluginContext
 from setup_system_toolchain.tools import Toolchain, execute
 
-from setup_plugin_python.models import Package, Settings
+from setup_plugin_python.models import Settings
+from setup_system.sdk.paths import PathService
+from setup_system.sdk.plugins import PluginContext, run_sync
+from setup_system.sdk.settings import PluginSettings
 
 
 def uv() -> str:
     binary = shutil.which("uv") or next(
-        (str(p) for p in (Path.home() / ".local/bin/uv", Path("/usr/local/bin/uv")) if p.is_file()),
+        (
+            str(p)
+            for p in (
+                PathService().current_user().home / ".local/bin/uv",
+                Path("/usr/local/bin/uv"),
+            )
+            if p.is_file()
+        ),
         None,
     )
     if not binary:
@@ -31,54 +33,7 @@ def uv() -> str:
     return str(Path(binary).absolute())
 
 
-def requirements(data: bytes) -> bytes:
-    """Select one authenticated binary from each release selected by uv's resolver."""
-    order = {tag: i for i, tag in enumerate(sys_tags())}
-    lines = []
-
-    for entry in tomllib.loads(data.decode())["packages"]:
-        # Project and editable entries cannot participate in the native tools closure.
-        if "directory" in entry or "vcs" in entry or any(k in entry for k in ("archive", "path")):
-            raise ValueError("Unexpected local tool dependency")
-        item = Package.model_validate(
-            {key: entry[key] for key in Package.model_fields if key in entry}
-        )
-        if item.marker and not Marker(item.marker).evaluate():
-            continue
-        choices = []
-        for artifact in item.wheels:
-            link = urlsplit(artifact.url)
-            filename = unquote(link.path).rsplit("/", 1)[-1]
-            name, version, _, tags = parse_wheel_filename(filename)
-            sha = artifact.hashes.get("sha256", "")
-            if (
-                link.scheme != "https"
-                or link.netloc != "files.pythonhosted.org"
-                or link.query
-                or link.fragment
-                or not re.fullmatch(
-                    r"/packages/[a-f0-9]{2}/[a-f0-9]{2}/[a-f0-9]+/" + re.escape(filename), link.path
-                )
-                or name != canonicalize_name(item.name)
-                or version != Version(item.version)
-                or version.is_prerelease
-                or not re.fullmatch(r"[0-9a-f]{64}", sha)
-            ):
-                raise ValueError("PyPI wheel identity does not match the resolved release")
-            if compatible := [order[tag] for tag in tags if tag in order]:
-                choices.append((min(compatible), artifact.url, sha))
-        if not choices:
-            raise ValueError("The release does not provide a compatible binary wheel")
-        _, url, digest = min(choices)
-        lines.append(f"{item.name} @ {url} --hash=sha256:{digest}")
-    if not lines:
-        raise ValueError("No verified tool wheels")
-    return ("\n".join(sorted(lines)) + "\n").encode()
-
-
 class PluginActions(Toolchain):
-    plugin_id = "python"
-
     package_folder = Path(str(package_files("setup_plugin_python").joinpath("resources")))
 
     executable = "/usr/bin/python3"
@@ -93,7 +48,7 @@ class PluginActions(Toolchain):
         options = Settings.model_validate(settings.model_dump())
         specs = stage / "tools.in"
         specs.write_text("ruff\n" + ("basedpyright\n" if options.type_checker else ""))
-        output = stage / "pylock.toml"
+        output = stage / "requirements.lock"
         await execute(
             [
                 uv(),
@@ -106,8 +61,7 @@ class PluginActions(Toolchain):
                 sys.executable,
                 "--default-index",
                 "https://pypi.org/simple",
-                "--format",
-                "pylock.toml",
+                "--generate-hashes",
                 "--output-file",
                 str(output),
                 str(specs),
@@ -117,7 +71,7 @@ class PluginActions(Toolchain):
         )
         if output.stat().st_size > 16 * 1024 * 1024:
             raise ValueError("Tool release metadata exceeds the limit")
-        return await run_sync(requirements, await run_sync(output.read_bytes))
+        return await run_sync(output.read_bytes)
 
     def tool_binaries(self, settings: PluginSettings) -> dict[str, str]:
         return (
@@ -131,9 +85,18 @@ class PluginActions(Toolchain):
     ) -> None:
         requirements_file = stage / "requirements.txt"
         requirements_file.write_bytes(lock)
-        # The generation already exists and is empty. uv writes its environment directly here.
         await execute(
-            [uv(), "--no-config", "--no-cache", "venv", "--python", sys.executable, str(folder)],
+            [
+                uv(),
+                "--no-config",
+                "--no-cache",
+                "venv",
+                "--relocatable",
+                "--no-python-downloads",
+                "--python",
+                sys.executable,
+                str(folder),
+            ],
             stage,
             context,
         )
@@ -145,7 +108,6 @@ class PluginActions(Toolchain):
                 "pip",
                 "install",
                 "--no-build",
-                "--no-index",
                 "--require-hashes",
                 "--python",
                 str(folder / "bin/python"),

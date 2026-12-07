@@ -1,55 +1,11 @@
-"""Versioned regional and graphical boot observations and recovery evidence."""
+"""Reviewed graphical boot inputs and observations."""
 
-from pathlib import Path
-from typing import Literal, Self
+from __future__ import annotations
+
+from typing import Literal
 from uuid import UUID
 
-from pydantic import Field, StrictBool, StrictInt, model_validator
-from setup_system_sdk.contracts.base import ContractModel
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.constraints import Digest, FileMode, FrozenMap
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.operations import Plan
-
-BootStatus = Literal[
-    "prepared",
-    "installing_prerequisites",
-    "applying",
-    "needs_reboot",
-    "restoring",
-    "partial",
-    "restored",
-]
-
-
-class BootFile(ContractModel):
-    backup: Path | None
-    mode: FileMode | None
-    sha256: Digest | None
-    after: Digest | None = None
-    after_mode: FileMode | None = None
-    after_device: StrictInt | None = Field(default=None, ge=0)
-    after_inode: StrictInt | None = Field(default=None, gt=0)
-    apply_area: Path | None = None
-    restore_area: Path | None = None
-    verified: StrictBool = False
-
-    @model_validator(mode="after")
-    def check_backup(self) -> Self:
-        if (self.backup is None) != (self.mode is None) or (self.backup is None) != (
-            self.sha256 is None
-        ):
-            raise ValueError("Inconsistent original boot file state")
-        if self.verified and self.after is None:
-            raise ValueError("Verified boot write needs an expected digest")
-        return self
-
-
-class BootReceipt(ContractModel):
-    schema_version: Literal[1] = 1
-    kernel: str = Field(pattern="^[0-9][a-zA-Z0-9.+_-]{0,100}$")
-    status: BootStatus
-    files: FrozenMap[Path, BootFile]
+from setup_system.sdk.plugins import ContractModel, Digest, Inputs, LifecycleAction, Plan
 
 
 class UnlockPlan(ContractModel):

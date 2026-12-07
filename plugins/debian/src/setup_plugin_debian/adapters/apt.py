@@ -14,22 +14,10 @@ from typing import Annotated, Literal, Self
 
 import anyio
 import typer
-from pydantic import Field, model_validator
-from setup_system_debian_platform.packages import PackageAction, PackageResource, ServiceAction
-from setup_system_sdk.adapters.downloads import GITHUB_RELEASE_HOSTS
-from setup_system_sdk.adapters.github_releases import GithubRelease
-from setup_system_sdk.adapters.posix.system_paths import protected
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
-from setup_system_sdk.contracts.common import Identifier, Inputs
-from setup_system_sdk.contracts.constraints import Digest
-from setup_system_sdk.contracts.enums.errors import ErrorCode
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.enums.operation import CancellationPolicy, Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceEffect, ResourceOwnership
-from setup_system_sdk.contracts.failures import FailureReport, OperationError
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.ports.download import DownloadPolicy
+from pydantic import Field, TypeAdapter, model_validator
+from setup_plugin_linux.authorization import NativeProcess
+from setup_plugin_linux.posix.system_paths import protected
+from setup_system_debian_platform.packages import PackageResource, ServiceAction
 
 from setup_plugin_debian.adapters.layout import (
     INSTALLED,
@@ -40,6 +28,26 @@ from setup_plugin_debian.adapters.layout import (
 from setup_plugin_debian.adapters.native import run_native_play
 from setup_plugin_debian.adapters.platform import architecture, current_target
 from setup_plugin_debian.adapters.service_policy import defer_services
+from setup_system.infrastructure.http import download_session
+from setup_system.sdk.plugins import (
+    CancellationPolicy,
+    Identifier,
+    Inputs,
+    LifecycleAction,
+    Outcome,
+    Plan,
+    Resource,
+    ResourceEffect,
+    ResourceOwnership,
+    Result,
+)
+from setup_system.sdk.processes import ThreadIO, run_native
+from setup_system.sdk.system import (
+    GITHUB_RELEASE_HOSTS,
+    DownloadPolicy,
+    GithubRelease,
+    PackageSelection,
+)
 
 PackageName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9+.-]+$", max_length=128)]
 SOURCE = "config/base/debian.sources"
@@ -105,23 +113,13 @@ SERVICE_TRANSITIONS = {
 }
 
 
-REMOVALS = frozenset({LifecycleAction.UNINSTALL, PackageAction.REMOVE_RETIRED})
-
-
-class RetiredPackage(Inputs):
-    name: PackageName = Field(
-        title="Formerly managed package",
-        description="Choose one package removed from this plugin's install list.",
-        json_schema_extra={"ui": {"choice_provider": "retired-packages"}},
-    )
+REMOVALS = frozenset({LifecycleAction.UNINSTALL})
 
 
 class Approval(Inputs):
-    release_digest: Digest
     plugin_id: Identifier
     action_id: (
         Literal[LifecycleAction.INSTALL, LifecycleAction.UPDATE, LifecycleAction.UNINSTALL]
-        | PackageAction
         | ServiceAction
     )
     plan: Plan
@@ -143,7 +141,7 @@ def apt_environment(root: Path) -> dict[str, str]:
 
 
 def query(
-    io: WorkerThreadIO, argv: list[str], root: Path, timeout: int = 30, *, stage: Path | None = None
+    io: ThreadIO, argv: list[str], root: Path, timeout: int = 30, *, stage: Path | None = None
 ) -> str:
     result = io.command(
         argv,
@@ -158,7 +156,7 @@ def query(
     return result.stdout
 
 
-def installed(io: WorkerThreadIO, package: str) -> str | None:
+def installed(io: ThreadIO, package: str) -> str | None:
     result = io.command(
         [
             "/usr/bin/dpkg-query",
@@ -210,7 +208,7 @@ def _installed_state(package: str, lines: Iterable[str]) -> str | None:
     raise ValueError(f"Repair the partial dpkg state for {package} before installing packages")
 
 
-def installed_versions(io: WorkerThreadIO, packages: Iterable[str]) -> dict[str, str | None]:
+def installed_versions(io: ThreadIO, packages: Iterable[str]) -> dict[str, str | None]:
     """Read one bounded dpkg snapshot for a reviewed package set."""
     names = set(packages)
     if not names:
@@ -239,7 +237,7 @@ def installed_versions(io: WorkerThreadIO, packages: Iterable[str]) -> dict[str,
 
 
 def package_digests(
-    io: WorkerThreadIO, root: Path, opts: list[str], versions: Mapping[str, str]
+    io: ThreadIO, root: Path, opts: list[str], versions: Mapping[str, str]
 ) -> dict[str, str]:
     """Resolve exact signed-index digests with bounded APT metadata batches."""
     digests: dict[str, set[str]] = {name: set() for name in versions}
@@ -332,7 +330,7 @@ def closure(output: str) -> dict[str, tuple[str | None, str]]:
     return installs
 
 
-def archive(io: WorkerThreadIO, stage: Path, packages: Packages) -> tuple[Path, str] | None:
+def archive(io: ThreadIO, stage: Path, packages: Packages) -> tuple[Path, str] | None:
     release = packages.release
     if release is None:
         return None
@@ -343,7 +341,12 @@ def archive(io: WorkerThreadIO, stage: Path, packages: Packages) -> tuple[Path, 
         raise ValueError("Unsupported Debian target")
     metadata = io.download(
         f"https://api.github.com/repos/{release.github}/releases/latest",
-        DownloadPolicy(frozenset({"api.github.com"}), 1024 * 1024, 20, follow_redirects=False),
+        DownloadPolicy(
+            allowed_hosts=frozenset({"api.github.com"}),
+            max_bytes=1024 * 1024,
+            timeout=20,
+            follow_redirects=False,
+        ),
     )
     latest = GithubRelease.model_validate_json(metadata)
     tag = re.fullmatch(r"v?([0-9]+(?:\.[0-9]+){1,5})", latest.tag_name)
@@ -360,7 +363,10 @@ def archive(io: WorkerThreadIO, stage: Path, packages: Packages) -> tuple[Path, 
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{1,180}\.deb", filename):
         raise ValueError("Invalid official Debian package name")
     url, expected = latest.asset(release.github, filename)
-    content = io.download(url, DownloadPolicy(GITHUB_RELEASE_HOSTS, 350 * 1024 * 1024, 30))
+    content = io.download(
+        url,
+        DownloadPolicy(allowed_hosts=GITHUB_RELEASE_HOSTS, max_bytes=350 * 1024 * 1024, timeout=30),
+    )
     checksum = hashlib.sha256(content).hexdigest()
     if checksum != expected:
         raise ValueError("Release archive digest differs")
@@ -391,7 +397,7 @@ UNIT_ROOTS = (
 )
 
 
-def unit_info(io: WorkerThreadIO, service: str) -> dict[str, str]:
+def unit_info(io: ThreadIO, service: str) -> dict[str, str]:
     paths = {root / service for root in UNIT_ROOTS}
     for path in paths:
         if path.is_symlink():
@@ -426,7 +432,7 @@ def unit_info(io: WorkerThreadIO, service: str) -> dict[str, str]:
     return facts
 
 
-def require_idle(io: WorkerThreadIO, packages: Packages) -> None:
+def require_idle(io: ThreadIO, packages: Packages) -> None:
     rule = packages.requires_idle
     if rule is None:
         return
@@ -451,7 +457,7 @@ def keyring(path: Path) -> None:
         raise ValueError("The Debian archive keyring must be a protected regular file") from exc
 
 
-def resolve(io: WorkerThreadIO, root: Path, stage: Path, folder: Path, packages: Packages) -> Plan:
+def resolve(io: ThreadIO, root: Path, stage: Path, folder: Path, packages: Packages) -> Plan:
     if not packages.names:
         return Plan(outcome=Outcome.BLOCKED, summary="This catalog permits only package removal")
     keyring(Path("/usr/share/keyrings/debian-archive-keyring.pgp"))
@@ -517,7 +523,7 @@ def resolve(io: WorkerThreadIO, root: Path, stage: Path, folder: Path, packages:
     )
 
 
-def package_plan(io: WorkerThreadIO, folder: Path) -> Plan:
+def package_plan(io: ThreadIO, folder: Path) -> Plan:
     if not current_target(io)[1]:
         return Plan(
             outcome=Outcome.BLOCKED, summary="Requires supported Debian 13 and native architecture"
@@ -532,20 +538,21 @@ def package_plan(io: WorkerThreadIO, folder: Path) -> Plan:
         )
 
 
-def removal(io: WorkerThreadIO, root: Path, packages: Packages, selected: list[Resource]) -> Plan:
+def removal(io: ThreadIO, root: Path, packages: Packages, selected: list[Resource]) -> Plan:
     if not current_target(io)[1]:
         return Plan(outcome=Outcome.BLOCKED, summary="Package removal requires supported Debian")
     rows = []
     for row in selected:
         if (
             row.kind != PackageResource.PACKAGE
-            or not row.cleanup
-            or row.ownership != ResourceOwnership.CREATED
+            or row.ownership != ResourceOwnership.PREEXISTING
             or not packages.accepts_removal(row.identity)
             or row.before is None
             or row.effect != ResourceEffect.REMOVE
         ):
-            raise ValueError("Package removal lacks a reviewed native ownership record")
+            raise ValueError(
+                "Package removal is outside the explicit selection and protected catalog"
+            )
         version = installed(io, row.identity)
         if version is None:
             continue
@@ -571,7 +578,7 @@ def removal(io: WorkerThreadIO, root: Path, packages: Packages, selected: list[R
             raise ValueError("Refusing a held, protected, essential or foreign package")
         rows.append(row)
     if not rows:
-        return Plan(outcome=Outcome.NO_CHANGES, summary="Owned application packages are absent")
+        return Plan(outcome=Outcome.NO_CHANGES, summary="Selected application packages are absent")
     names = {r.identity for r in rows}
     output = query(io, ["/usr/bin/apt-get", "--simulate", "remove", "--", *sorted(names)], root)
     found = set()
@@ -583,7 +590,7 @@ def removal(io: WorkerThreadIO, root: Path, packages: Packages, selected: list[R
             raise ValueError("The removal would alter another package")
         found.add(match[1])
     if found != names:
-        raise ValueError("The APT removal closure includes unowned packages")
+        raise ValueError("The APT removal closure includes unselected packages")
     require_idle(io, packages)
     return Plan(
         summary="Remove the reviewed application packages",
@@ -592,41 +599,28 @@ def removal(io: WorkerThreadIO, root: Path, packages: Packages, selected: list[R
     )
 
 
-def uninstall_plan(
-    io: WorkerThreadIO,
-    holdings: tuple[Resource, ...],
-    folder: Path,
-    retired_name: str | None = None,
-) -> Plan:
+def uninstall_plan(io: ThreadIO, folder: Path, selection: PackageSelection) -> Plan:
     packages = Packages.model_validate_json((folder / "apt.json").read_bytes())
-    if retired_name is not None and retired_name not in packages.retired_names:
-        raise ValueError("Select a package from the protected retired list")
-    selection = [
-        Resource(
-            kind=PackageResource.PACKAGE,
-            identity=r.identity,
-            effect=ResourceEffect.REMOVE,
-            ownership=ResourceOwnership.CREATED,
-            before=r.after,
-            cleanup=True,
-        )
-        for r in holdings
-        if r.kind == PackageResource.PACKAGE
-        and packages.accepts_removal(r.identity)
-        and (retired_name is None or r.identity == retired_name)
-        and r.ownership == ResourceOwnership.CREATED
-        and r.cleanup
-        and r.after is not None
-    ]
-    if not selection:
-        return Plan(
-            outcome=Outcome.NO_CHANGES,
-            summary="No owned application packages to remove.",
-        )
-    return removal(io, resource_root(), packages, selection)
+    names = TypeAdapter(list[PackageName]).validate_python(selection.packages)
+    if len(set(names)) != len(names) or not set(names) <= set(packages.names):
+        raise ValueError(f"Select distinct application packages from: {', '.join(packages.names)}")
+    rows = []
+    for name in names:
+        version = installed(io, name)
+        if version is not None:
+            rows.append(
+                Resource(
+                    kind=PackageResource.PACKAGE,
+                    identity=name,
+                    before=version,
+                    effect=ResourceEffect.REMOVE,
+                    ownership=ResourceOwnership.PREEXISTING,
+                )
+            )
+    return removal(io, resource_root(), packages, rows)
 
 
-def verify_packages(io: WorkerThreadIO, plan: Plan) -> Result:
+def verify_packages(io: ThreadIO, plan: Plan) -> Result:
     versions = installed_versions(io, (row.identity for row in plan.resources))
     good = bool(plan.resources) and all(
         (versions[row.identity] is None)
@@ -641,75 +635,31 @@ def verify_packages(io: WorkerThreadIO, plan: Plan) -> Result:
     )
 
 
-class PackageCatalog(Inputs):
-    plugin_id: Identifier
-    version: str
-    release_digest: Digest
-    relative: str
-    sha256: Digest
-
-
-def catalog_path(io: WorkerThreadIO, plugin_id: str, release_digest: str) -> Path:
+def catalog_path(io: ThreadIO, plugin_id: str) -> Path:
     if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", plugin_id):
         raise ValueError("Invalid package catalog owner")
-    relative = f"package_catalogs/{plugin_id}.json"
-    descriptor = INSTALLED / relative
-    if not descriptor.exists():
-        raise OperationError(
-            FailureReport(
-                code=ErrorCode.NATIVE_EXECUTOR_MISSING,
-                stage="package_catalog",
-                plugin_id=plugin_id,
-                message=(
-                    f"Install the native package catalog for {plugin_id} release {release_digest}."
-                ),
-            )
-        )
-    require_installed_resource(io, descriptor, relative)
-    binding = PackageCatalog.model_validate_json(descriptor.read_bytes())
-    if binding.plugin_id != plugin_id or binding.release_digest != release_digest:
-        raise OperationError(
-            FailureReport(
-                code=ErrorCode.NATIVE_EXECUTOR_VERSION_MISMATCH,
-                stage="package_catalog",
-                plugin_id=plugin_id,
-                message=f"Required {plugin_id} release {release_digest}. "
-                f"Installed catalog {binding.version} ({binding.release_digest}).",
-            )
-        )
-    path = INSTALLED / binding.relative
-    if not path.is_relative_to(INSTALLED / "plugins" / plugin_id):
-        raise ValueError("Package catalog is outside its owning plugin")
-    require_installed_resource(io, path, binding.relative)
-    if hashlib.sha256(path.read_bytes()).hexdigest() != binding.sha256:
-        raise ValueError("Installed package catalog digest differs from its native descriptor")
+    module = "setup_plugin_" + plugin_id.replace("-", "_")
+    relative = f"plugins/{plugin_id}/{module}/resources/apt.json"
+    path = INSTALLED / relative
+    require_installed_resource(io, path, relative)
     return path
 
 
-def apply_packages(
-    io: WorkerThreadIO, plugin_id: str, release_digest: str, action_id: str, plan: Plan
-) -> None:
+def apply_packages(io: ThreadIO, plugin_id: str, action_id: str, plan: Plan) -> None:
     approval = Approval.model_validate(
         {
             "plugin_id": plugin_id,
-            "release_digest": release_digest,
             "action_id": action_id,
             "plan": plan,
         }
     )
-    run_native_play(
-        io,
-        plugin_id,
-        "@apt",
-        {"approval": approval.model_dump(mode="json")},
-        "sudo",
-    )
+    run_native_play(io, plugin_id, "@apt", {"approval": approval.model_dump(mode="json")}, "sudo")
 
 
-def privileged(io: WorkerThreadIO, approval: Approval) -> None:
+def privileged(io: ThreadIO, approval: Approval) -> None:
     if os.geteuid() != 0 or not current_target(io)[1]:
         raise ValueError("Unsupported package execution context")
-    source = catalog_path(io, approval.plugin_id, approval.release_digest)
+    source = catalog_path(io, approval.plugin_id)
     packages = Packages.model_validate_json(source.read_bytes())
     if approval.action_id in SERVICE_TRANSITIONS:
         if (
@@ -735,8 +685,6 @@ def privileged(io: WorkerThreadIO, approval: Approval) -> None:
         stage = Path(directory)
         os.chmod(stage, 0o711)
         removing = approval.action_id in REMOVALS
-        if approval.action_id is PackageAction.REMOVE_RETIRED:
-            packages.check_retired_selection(approval.plan.resources)
         confirmed = (
             removal(io, INSTALLED, packages, approval.plan.resources)
             if removing
@@ -799,7 +747,7 @@ def privileged(io: WorkerThreadIO, approval: Approval) -> None:
             )
 
 
-def check(io: WorkerThreadIO, stage: Path) -> None:
+def check(io: ThreadIO, stage: Path) -> None:
     if (
         os.geteuid() != 0
         or stage.parent != Path("/run")
@@ -809,23 +757,20 @@ def check(io: WorkerThreadIO, stage: Path) -> None:
     receipt = stage / "approval.json"
     protected(receipt, directory=False)
     approval = Approval.model_validate_json(receipt.read_bytes())
-    package_file = catalog_path(io, approval.plugin_id, approval.release_digest)
+    package_file = catalog_path(io, approval.plugin_id)
     packages = Packages.model_validate_json(package_file.read_bytes())
     if any(
         r.identity in packages.names and r.before is not None and r.before != r.after
         for r in approval.plan.resources
     ):
         require_idle(io, packages)
-    if approval.action_id is PackageAction.REMOVE_RETIRED:
-        packages.check_retired_selection(approval.plan.resources)
     verify_hook(io, stage, approval)
     if approval.action_id in REMOVALS and packages.removal_guard:
         if any(not packages.accepts_removal(r.identity) for r in approval.plan.resources):
             raise ValueError("Removal guard belongs to a different package")
-        guard = package_file.parent.parent / "adapters" / packages.removal_guard
-        require_installed_resource(io, guard, guard.relative_to(INSTALLED).as_posix())
+        guard = f"setup_plugin_{approval.plugin_id}.adapters.{Path(packages.removal_guard).stem}"
         io.command(
-            [str(NATIVE_PYTHON), "-I", "-B", str(guard)],
+            [str(NATIVE_PYTHON), "-I", "-B", "-m", guard],
             timeout=30,
             stdin=subprocess.DEVNULL,
             env=apt_environment(INSTALLED),
@@ -834,7 +779,7 @@ def check(io: WorkerThreadIO, stage: Path) -> None:
         )
 
 
-def verify_hook(io: WorkerThreadIO, stage: Path, approval: Approval) -> None:
+def verify_hook(io: ThreadIO, stage: Path, approval: Approval) -> None:
     expected = {r.identity: r for r in approval.plan.resources if r.before != r.after}
     stream = iter(sys.stdin)
     if next(stream, "").strip() != "VERSION 3":
@@ -910,7 +855,7 @@ def verify_hook(io: WorkerThreadIO, stage: Path, approval: Approval) -> None:
         raise ValueError("Actual dpkg package closure differs")
 
 
-def service_plan(io: WorkerThreadIO, action: str, packages: Packages) -> Plan:
+def service_plan(io: ThreadIO, action: str, packages: Packages) -> Plan:
     if not packages.service or action not in SERVICE_TRANSITIONS:
         raise ValueError("Unapproved service action")
     facts = unit_info(io, packages.service)
@@ -941,11 +886,15 @@ cli = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
 
 @cli.command("apply")
 def apply_command() -> None:
-    anyio.run(native_call, lambda io: _apply_command(io))
+    async def run() -> None:
+        async with download_session() as downloads:
+            await run_native(_apply_command, NativeProcess(), downloads)
+
+    anyio.run(run)
 
 
 def _apply_command(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> None:
     """Apply a bounded, approved package transaction from standard input."""
     raw = sys.stdin.buffer.read(262145)
@@ -956,10 +905,10 @@ def _apply_command(
 
 @cli.command("check")
 def check_command(path: Path) -> None:
-    anyio.run(native_call, lambda io: _check_command(io, path))
+    anyio.run(run_native, lambda io: _check_command(io, path))
 
 
-def _check_command(io: WorkerThreadIO, path: Path) -> None:
+def _check_command(io: ThreadIO, path: Path) -> None:
     """Check the reviewed package state for a transaction hook."""
     check(io, path)
 
@@ -968,7 +917,7 @@ if __name__ == "__main__":
     try:
         cli()
     except Exception as exc:
-        from setup_system_sdk.adapters.failure_reporting import describe_failure, failure_report
+        from setup_system.sdk.diagnostics import Redactor, present_error
 
-        typer.echo(describe_failure(failure_report(exc, stage="native_execution")), err=True)
-        raise SystemExit(1) from exc
+        typer.echo(present_error(exc, Redactor()).text, err=True)
+        raise SystemExit(1) from None

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "setup-system-plugin-linux"
+version = "1.0.0"
+description = "Linux identity, filesystem services and authorization for setup-system"
+requires-python = ">=3.12"
+dependencies = ["setup-system>=0.7.0.dev0,<1", "pexpect>=4.9,<5"]
+
+[project.entry-points."setup_system.plugins"]
+linux = "setup_plugin_linux:definition"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/setup_plugin_linux"]

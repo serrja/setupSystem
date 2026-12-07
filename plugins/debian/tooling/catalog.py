@@ -1,128 +1,129 @@
-"""Build the offline catalog for CPython on the supported workstation architectures."""
+"""Compose a single offline Python environment for each Debian architecture."""
 
+from __future__ import annotations
+
+import asyncio
 import hashlib
-import tomllib
-from importlib.metadata import distributions
+import shutil
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 from typing import Annotated
 
-import anyio
 import typer
-from packaging.markers import Environment
-from packaging.tags import Tag, compatible_tags, cpython_tags
 from packaging.utils import parse_wheel_filename
-from setup_system_sdk import PLUGIN_GROUP
-from setup_system_sdk.adapters.uv import UvRelease
-from setup_system_sdk.contracts.manifests import Manifest
 
-from docker.plugin_artifacts import descriptor, generate, locked_closure
+from plugins.debian.tooling.uv_release import UvRelease
 
-
-def target(arch: str) -> tuple[tuple[Tag, ...], Environment]:
-    platforms = [f"manylinux_2_{minor}_{arch}" for minor in range(41, 16, -1)]
-    platforms.extend([f"manylinux2014_{arch}", f"linux_{arch}"])
-    tags = (
-        *cpython_tags((3, 13), ["cp313"], platforms),
-        *compatible_tags((3, 13), "cp313", platforms),
-    )
-    markers: Environment = {
-        "implementation_name": "cpython",
-        "implementation_version": "3.13.0",
-        "platform_python_implementation": "CPython",
-        "python_version": "3.13",
-        "python_full_version": "3.13.0",
-        "os_name": "posix",
-        "sys_platform": "linux",
-        "platform_system": "Linux",
-        "platform_machine": arch,
-        # The package targets a userland, independent of the kernel used to build it.
-        "platform_release": "",
-        "platform_version": "",
-    }
-    return tags, markers
+ARCHITECTURES = {"amd64": "x86_64", "arm64": "aarch64"}
 
 
-def requirements(path: Path, wheels: list[dict[str, str]]) -> None:
-    selected: dict[str, tuple[str, str]] = {}
-    for wheel in wheels:
-        name, version, _, _ = parse_wheel_filename(wheel["name"])
-        record = (str(version), wheel["sha256"])
-        if name in selected and selected[name] != record:
-            raise ValueError(f"Conflicting locked runtime distribution {name}")
-        selected[name] = record
-    path.write_text(
-        "".join(
-            f"{name}=={version} --hash=sha256:{digest}\n"
-            for name, (version, digest) in sorted(selected.items())
-        )
+def digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def stage_wheels(requirements: Path, folder: Path, arch: str) -> None:
+    machine = ARCHITECTURES[arch]
+    platforms = [f"manylinux_2_{version}_{machine}" for version in range(41, 16, -1)]
+    platforms.extend((f"manylinux2014_{machine}", f"linux_{machine}"))
+    arguments = [argument for platform in platforms for argument in ("--platform", platform)]
+    subprocess.run(
+        [
+            sys.executable,
+            "-Im",
+            "pip",
+            "--isolated",
+            "download",
+            "--disable-pip-version-check",
+            "--require-hashes",
+            "--no-deps",
+            "--only-binary=:all:",
+            "--implementation",
+            "cp",
+            "--python-version",
+            "3.13",
+            "--abi",
+            "cp313",
+            *arguments,
+            "--dest",
+            str(folder),
+            "-r",
+            str(requirements),
+        ],
+        check=True,
     )
 
 
-async def verified_uv(output: Path, arch: str) -> None:
-    release = UvRelease.linux(arch)
-    content = await release.download()
-    folder = output / "uv" / ("amd64" if arch == "x86_64" else "arm64")
-    folder.mkdir(parents=True, exist_ok=True)
-    binary = release.unpack(content, folder)
-    with binary.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    (folder / "uv.sha256").write_text(f"{digest}  uv\n")
+def write_requirements(folder: Path, output: Path) -> None:
+    selected = {}
+    for wheel in sorted(folder.glob("*.whl")):
+        name, version, _, _ = parse_wheel_filename(wheel.name)
+        if name in selected:
+            raise ValueError(f"Multiple binary wheels selected for {name}")
+        selected[name] = f"{name}=={version} --hash=sha256:{digest(wheel)}"
+    if (
+        not {"setup-system", "setup-system-plugin-linux", "setup-system-plugin-debian"}
+        <= selected.keys()
+    ):
+        raise ValueError("The offline environment requires the host, Linux and Debian plugins")
+    output.write_text("\n".join(selected[key] for key in sorted(selected)) + "\n", encoding="utf-8")
 
 
-async def assemble(wheels: Path, host_wheel: Path, output: Path, lock: Path) -> None:
-    (sdk,) = wheels.glob("setup_system_sdk-*.whl")
-    handlers = tomllib.loads(
-        (Path(__file__).resolve().parents[1] / "packaging/executors.toml").read_text()
-    )["handlers"]
-    native_wheels = [
+async def install_uv(output: Path, arch: str) -> None:
+    release = UvRelease.linux(ARCHITECTURES[arch])
+    target = output / "uv" / arch
+    target.mkdir(parents=True)
+    artifact = await release.download()
+    binary = release.unpack(artifact, target)
+    (target / "uv.sha256").write_text(f"{digest(binary)}  uv\n", encoding="ascii")
+
+
+def assemble(wheels: Path, host: Path, output: Path) -> None:
+    if sys.version_info[:2] != (3, 13):
+        raise ValueError("Compose Debian dependencies under CPython 3.13 on Linux")
+    packages = [
         wheel
         for wheel in sorted(wheels.glob("*.whl"))
-        if parse_wheel_filename(wheel.name)[0]
-        in {f"setup-system-plugin-{plugin}" for plugin in handlers}
+        if parse_wheel_filename(wheel.name)[0] != "setup-system"
     ]
-    if len(native_wheels) != len(handlers):
-        raise ValueError("Every native handler needs one locked primary wheel")
-    for primary in sorted(wheels.glob("*.whl")):
-        (distribution,) = distributions(path=[str(primary)])
-        if not distribution.entry_points.select(group=PLUGIN_GROUP):
-            continue
-        records = []
-        for arch in ("x86_64", "aarch64"):
-            tags, markers = target(arch)
-            record = await generate(
-                primary, sdk, lock, output, target_tags=tags, environment=markers
-            )
-            if record not in records:
-                records.append(record)
-        manifest = Manifest.model_validate(records[0]["manifest"])
-        descriptor(output / (manifest.id + ".json"), records)
-    for arch in ("x86_64", "aarch64"):
-        deb_arch = "amd64" if arch == "x86_64" else "arm64"
-        tags, markers = target(arch)
-        directory = output / "runtime" / "wheelhouse" / deb_arch
-        host = await locked_closure(
-            host_wheel, sdk, lock, directory, target_tags=tags, environment=markers
+    if not packages or parse_wheel_filename(host.name)[0] != "setup-system":
+        raise ValueError("Provide the reviewed host and plugin wheels")
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        requirements = Path(temporary) / "requirements.txt"
+        subprocess.run(
+            [
+                "uv",
+                "export",
+                "--locked",
+                "--all-packages",
+                "--no-dev",
+                "--no-emit-workspace",
+                "--format",
+                "requirements.txt",
+                "--output-file",
+                str(requirements),
+            ],
+            check=True,
         )
-        requirements(output / "runtime" / f"host-{deb_arch}.txt", host)
-        native: list[dict[str, str]] = []
-        for primary in native_wheels:
-            native.extend(
-                await locked_closure(
-                    primary, sdk, lock, directory, target_tags=tags, environment=markers
-                )
-            )
-        requirements(output / "runtime" / f"native-{deb_arch}.txt", native)
-        await verified_uv(output / "runtime", arch)
+        for arch in ARCHITECTURES:
+            folder = output / "wheelhouse" / arch
+            folder.mkdir(parents=True)
+            stage_wheels(requirements, folder, arch)
+            for artifact in (host, *packages):
+                shutil.copyfile(artifact, folder / artifact.name)
+            write_requirements(folder, output / f"environment-{arch}.txt")
+            asyncio.run(install_uv(output, arch))
 
 
 def main(
-    wheels: Annotated[Path, typer.Option("--wheels")],
-    host_wheel: Annotated[Path, typer.Option("--host-wheel")],
-    output: Annotated[Path, typer.Option("--output")],
-    lock: Annotated[Path, typer.Option("--lock")] = Path("uv.lock"),
+    wheels: Annotated[Path, typer.Option()],
+    host_wheel: Annotated[Path, typer.Option()],
+    output: Annotated[Path, typer.Option()],
 ) -> None:
-    """Build both architecture catalogs from the workspace lock."""
-    anyio.run(assemble, wheels, host_wheel, output, lock)
+    assemble(wheels, host_wheel, output)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 """Revalidate one regional value at the installed privilege boundary."""
 
+from __future__ import annotations
+
 import os
 import sys
 from pathlib import Path
@@ -9,13 +11,14 @@ from setup_system_debian_platform.native import (
     current_target,
     require_installed_resource,
 )
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+
+from setup_system.sdk.processes import ThreadIO
 
 from . import regional
 from .models import Confirmation
 
 
-def apply(io: WorkerThreadIO, change: Confirmation) -> None:
+def apply(io: ThreadIO, change: Confirmation) -> None:
     if os.geteuid() != 0 or not current_target(io)[1]:
         raise ValueError("Regional changes require the installed Debian backend.")
     require_installed_resource(
@@ -27,7 +30,7 @@ def apply(io: WorkerThreadIO, change: Confirmation) -> None:
 
 
 def main(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> None:
     data = sys.stdin.buffer.read(16385)
     if len(data) > 16384:

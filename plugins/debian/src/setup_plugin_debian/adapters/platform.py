@@ -1,12 +1,14 @@
 """Match the supported Debian distribution and kernel architecture before any system write."""
 
+from __future__ import annotations
+
 import hashlib
 import platform
 from collections.abc import Mapping
 from pathlib import Path
 from uuid import UUID
 
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_system.sdk.processes import ThreadIO
 
 
 def architecture(machine: str) -> str:
@@ -29,9 +31,7 @@ def get_release() -> dict[str, str]:
     return platform.freedesktop_os_release()
 
 
-def current_target(
-    io: WorkerThreadIO, release: Mapping[str, str] | None = None
-) -> tuple[str, bool]:
+def current_target(io: ThreadIO, release: Mapping[str, str] | None = None) -> tuple[str, bool]:
     facts = get_release() if release is None else release
     machine = platform.machine()
     dpkg_arch = None

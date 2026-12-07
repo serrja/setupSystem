@@ -1,21 +1,27 @@
 """Merge selected rootless daemon values without reading Docker client credentials."""
 
-import os
+from __future__ import annotations
+
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, JsonValue, TypeAdapter
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceEffect, ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.operations.files.user_storage import capture_receipt, inside_home
+from setup_plugin_linux.files.user_storage import capture_receipt, inside_home
+from setup_plugin_linux.posix.commands import command
 
 from setup_plugin_docker.enums import DockerResource
+from setup_system.sdk.paths import PathService
+from setup_system.sdk.plugins import (
+    Inputs,
+    Outcome,
+    Plan,
+    Resource,
+    ResourceEffect,
+    ResourceOwnership,
+    Result,
+)
+from setup_system.sdk.processes import ThreadIO
 
 
 class Daemon(Inputs):
@@ -42,7 +48,7 @@ class Daemon(Inputs):
 
 
 def daemon_file(inputs: Daemon) -> tuple[Path, bytes]:
-    root = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    root = PathService().current_user().config_dir
     path = inside_home(root / "docker/daemon.json")
     typ = TypeAdapter(dict[str, JsonValue])
     data = typ.validate_json(capture_receipt(path).data) if path.exists() else {}
@@ -54,39 +60,38 @@ def daemon_file(inputs: Daemon) -> tuple[Path, bytes]:
     return path, typ.dump_json(data, indent=2) + b"\n"
 
 
+ContextName = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")]
+
+
 class RemoveContexts(Inputs):
-    """Remove only unchanged, previously created local client contexts."""
+    names: list[ContextName] = Field(
+        min_length=1,
+        max_length=32,
+        description="Enter the exact inactive Docker context names.",
+    )
 
 
 def context_cleanup(
-    io: WorkerThreadIO, holdings: tuple[Resource, ...], inspect_host: Callable[[str], str | None]
+    io: ThreadIO, selection: RemoveContexts, inspect_host: Callable[[str], str | None]
 ) -> Plan:
+    if len(set(selection.names)) != len(selection.names):
+        raise ValueError("Select distinct client contexts")
+    _, current = command(io, "/usr/bin/docker", "context", "show", capture=True)
     rows = []
-    for r in sorted(holdings, key=lambda r: r.identity):
-        if (
-            r.kind != DockerResource.CONTEXT
-            or not r.cleanup
-            or r.ownership != ResourceOwnership.CREATED
-        ):
-            continue
-        # The ledger records the same closed input format used by the creation action.
-        if not r.after or inspect_host(r.identity) != r.after:
-            return Plan(outcome=Outcome.BLOCKED, summary="Reconcile the edited or missing context")
-        rc, current = command(io, "/usr/bin/docker", "context", "show", capture=True)
-        if rc or current.strip() == r.identity or r.identity == "default":
-            return Plan(
-                outcome=Outcome.BLOCKED, summary="Select a different active Docker context first"
+    for name in sorted(selection.names):
+        if name in {current.strip(), "default"}:
+            return Plan(outcome=Outcome.BLOCKED, summary="Select an inactive, non-default context")
+        host = inspect_host(name)
+        if host is not None:
+            rows.append(
+                Resource(
+                    kind=DockerResource.CONTEXT,
+                    identity=name,
+                    ownership=ResourceOwnership.PREEXISTING,
+                    before=host,
+                    effect=ResourceEffect.REMOVE,
+                )
             )
-        rows.append(
-            Resource(
-                kind=r.kind,
-                identity=r.identity,
-                ownership=ResourceOwnership.CREATED,
-                before=r.after,
-                cleanup=True,
-                effect=ResourceEffect.REMOVE,
-            )
-        )
     return Plan(
         outcome=Outcome.READY if rows else Outcome.NO_CHANGES,
         summary="Remove the listed inactive client contexts",
@@ -94,9 +99,7 @@ def context_cleanup(
     )
 
 
-def remove_contexts(
-    io: WorkerThreadIO, plan: Plan, inspect_host: Callable[[str], str | None]
-) -> Result:
+def remove_contexts(io: ThreadIO, plan: Plan, inspect_host: Callable[[str], str | None]) -> Result:
     done: list[Resource] = []
     for r in plan.resources:
         current = inspect_host(r.identity)

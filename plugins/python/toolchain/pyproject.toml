@@ -8,7 +8,7 @@ version = "2.0.0"
 description = "Managed user tool installations for setupSystem language plugins"
 license = "MIT"
 requires-python = ">=3.12"
-dependencies = ["setup-system-sdk>=4,<5", "platformdirs>=4,<5"]
+dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system>=0.7.0.dev0,<1", "platformdirs>=4,<5"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_system_toolchain"]

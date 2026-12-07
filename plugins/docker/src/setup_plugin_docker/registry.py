@@ -1,19 +1,20 @@
 """Observe registry credential presence without exposing passwords or access tokens."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from pydantic import Field, TypeAdapter
+from setup_plugin_linux.files.user_storage import inside_home
+from setup_plugin_linux.posix.commands import command
 from setup_system_foot_terminal import user_terminal
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.operations.files.user_storage import inside_home
 
 from setup_plugin_docker.enums import CredentialState
+from setup_system.sdk.paths import PathService
+from setup_system.sdk.plugins import Inputs, Outcome, Plan, Result
+from setup_system.sdk.processes import ThreadIO
 
 DOCKER = Path("/usr/bin/docker")
 
@@ -36,8 +37,8 @@ class SignIn(Registry):
     """Read back the credential helper for the server selected at confirmation."""
 
 
-def store(io: WorkerThreadIO, registry: Registry) -> tuple[str, CredentialState]:
-    path = inside_home(Path.home() / ".docker/config.json")
+def store(io: ThreadIO, registry: Registry) -> tuple[str, CredentialState]:
+    path = inside_home(PathService().current_user().home / ".docker/config.json")
     if not path.exists():
         return "", CredentialState.MANUAL
     if path.stat().st_size > 1024 * 1024:
@@ -84,12 +85,12 @@ def store(io: WorkerThreadIO, registry: Registry) -> tuple[str, CredentialState]
     return location.helper, CredentialState.PRESENT if key in entries else CredentialState.ABSENT
 
 
-def presence(io: WorkerThreadIO, registry: Registry) -> CredentialState:
+def presence(io: ThreadIO, registry: Registry) -> CredentialState:
     return store(io, registry)[1]
 
 
 def login_plan(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     inputs: SignIn,
     inventory: tuple[str, CredentialState] | None = None,
 ) -> Plan:
@@ -114,7 +115,7 @@ def login_plan(
     return Plan(summary=f"Sign into {inputs.host} with Docker using the {helper} credential helper")
 
 
-def login(io: WorkerThreadIO, inputs: SignIn, plan: Plan) -> Result:
+def login(io: ThreadIO, inputs: SignIn, plan: Plan) -> Result:
     helper, state = store(io, inputs)
     if (
         not helper

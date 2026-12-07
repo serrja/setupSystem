@@ -1,22 +1,30 @@
 """Compose the installed handlers and their public action contracts."""
 
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.enums.operation import ActionMode
-from setup_system_sdk.contracts.enums.permissions import Permission
-from setup_system_sdk.contracts.manifests import Action, Requirement
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.registry import ActionDefinition, PluginDefinition
+from __future__ import annotations
+
 from setup_system_toolchain.tools import ToolAction
 
 from setup_plugin_python.actions import PluginActions
 from setup_plugin_python.models import Settings
+from setup_system.sdk.access import Permission
+from setup_system.sdk.plugins import (
+    Action,
+    ActionDefinition,
+    ActionMode,
+    Inputs,
+    LifecycleAction,
+    PluginContext,
+    PluginDefinition,
+    Requirement,
+)
+from setup_system.sdk.system import PackageSelection
 
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
-    """Bind action services to this worker request."""
+    """Bind action services to the current extension context."""
     services = PluginActions(context)
     return PluginDefinition(
+        name="Python tools",
         settings_model=Settings,
         services=services,
         actions=(
@@ -26,7 +34,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Check tool availability",
                     mode=ActionMode.READ_ONLY,
                     step_key="check",
-                    contract_version="2",
                 ),
                 Inputs,
                 services.plan_status,
@@ -38,10 +45,9 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Install Debian prerequisites",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     target="install",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
                 Inputs,
@@ -54,10 +60,9 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Update Debian prerequisites",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     target="update",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
                 Inputs,
@@ -70,39 +75,36 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Configure user tools",
                     mode=ActionMode.MUTATION,
                     step_key="configure",
-                    contract_version="2",
                     target="configure",
                     permissions=[Permission.USER_FILES],
                 ),
                 Inputs,
-                services.plan_generation,
-                services.observe_generation,
-                executor=services.build_generation,
+                services.plan_tools,
+                services.observe_tools,
+                executor=services.build_tools,
             ),
             ActionDefinition(
                 Action(
                     id=LifecycleAction.UNINSTALL,
-                    label="Remove owned Debian packages",
+                    label="Remove selected Debian packages",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     cleanup_phase="program",
                     target="uninstall",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
-                Inputs,
+                PackageSelection,
                 services.plan,
                 services.verify,
             ),
             ActionDefinition(
                 Action(
                     id=ToolAction.REMOVE,
-                    label="Remove managed tool generations",
+                    label="Remove user tools",
                     mode=ActionMode.MUTATION,
                     step_key="remove-tools",
-                    contract_version="2",
                     cleanup_phase="local",
                     target="remove-tools",
                     permissions=[Permission.USER_FILES],

@@ -1,15 +1,11 @@
-"""Present the cleanup catalog and delegate reviewed package operations."""
+"""Present the reviewed package cleanup catalog through the selected provider."""
 
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.providers import CapabilityRequest
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.delegation import delegated_plan
-from setup_system_sdk.runtime.services import ActionServices
+from __future__ import annotations
 
-from setup_plugin_cleanup.models import catalog
+from setup_plugin_cleanup.models import Settings, catalog
+from setup_system.sdk.plugins import ActionServices, PluginContext, Result
+from setup_system.sdk.settings import PluginSettings
+from setup_system.sdk.system import CapabilityRequest
 
 
 class PluginActions(ActionServices):
@@ -17,18 +13,18 @@ class PluginActions(ActionServices):
         self, settings: PluginSettings, context: PluginContext | None = None
     ) -> Result:
         if context is None:
-            return Result(outcome=Outcome.BLOCKED, message="Select a package cleanup provider")
-        request = CapabilityRequest(
-            capability="system.package-cleanup",
-            step_key="packages",
-            payload={
-                "release_digest": context.executor.release_digest,
-                "consumer": "cleanup",
-                "action": "inspect",
-                "inputs": {},
-            },
+            raise ValueError("A package cleanup provider is required")
+        return Result.model_validate(
+            (
+                await context.inspect_provider(
+                    CapabilityRequest(
+                        capability="system.package-cleanup",
+                        step_key="packages",
+                        payload={"consumer": "cleanup", "action": "inspect", "inputs": {}},
+                    )
+                )
+            )["result"]
         )
-        return Result.model_validate((await context.inspect_provider(request))["result"])
 
     async def choices(
         self,
@@ -36,20 +32,13 @@ class PluginActions(ActionServices):
         query: str,
         settings: PluginSettings,
         context: PluginContext | None = None,
-    ) -> list[str]:
-        return (
-            [s for s in sorted(catalog()) if query.casefold() in s][:100]
-            if provider == "candidates"
-            else []
-        )
-
-    async def plan(
-        self,
-        action_id: str,
-        settings: PluginSettings,
-        inputs: Inputs,
-        context: PluginContext | None = None,
-    ) -> Plan:
-        if context is None:
-            raise ValueError("Select a package cleanup provider")
-        return await delegated_plan(action_id, inputs, context)
+    ) -> list[str] | None:
+        """Return the matching page, or None when the catalog has no matches."""
+        if provider != "candidates":
+            raise ValueError(f"Unknown cleanup choice provider {provider}")
+        rows = catalog()
+        if rows is None:
+            return None
+        limit = Settings.model_validate(settings.model_dump()).choice_limit
+        found = [name for name in sorted(rows) if query.casefold() in name.casefold()]
+        return found[:limit] if found else None

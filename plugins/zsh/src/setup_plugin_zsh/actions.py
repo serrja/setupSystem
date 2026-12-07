@@ -1,19 +1,11 @@
 """Manage the current login's Zsh fragments and preserve shell history."""
 
+from __future__ import annotations
+
 from importlib.resources import files as package_files
 from pathlib import Path
 
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import FileResourceKind, ResourceOwnership
-from setup_system_sdk.contracts.file_receipts import digest
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.operations.files.file_publication import observe
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.services import ActionServices
+from setup_plugin_linux.files.file_publication import digest, observe
 
 from setup_plugin_zsh.models import Startup
 from setup_plugin_zsh.runtime import (
@@ -23,6 +15,19 @@ from setup_plugin_zsh.runtime import (
     inspect_shell,
     validate_shell,
 )
+from setup_system.sdk.plugins import (
+    ActionServices,
+    FileResourceKind,
+    Inputs,
+    Outcome,
+    Plan,
+    PluginContext,
+    Resource,
+    ResourceOwnership,
+    Result,
+    run_sync,
+)
+from setup_system.sdk.settings import PluginSettings
 
 
 class PluginActions(ActionServices):
@@ -120,11 +125,10 @@ class PluginActions(ActionServices):
             for r, state in zip(files, current.values(), strict=True)
         ):
             return Result(outcome=Outcome.BLOCKED, message="Shell startup files changed")
-        backup, _, _ = apply_shell(self.io, self.package_folder, reviewed=current)
+        apply_shell(self.io, self.package_folder, reviewed=current)
         return Result(
             outcome=Outcome.CHANGED,
             message="Zsh configuration published",
-            recovery_id=backup.name,
             resources=plan.resources,
         )
 

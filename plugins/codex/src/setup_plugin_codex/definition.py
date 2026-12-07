@@ -1,25 +1,29 @@
 """Compose the installed handlers and their public action contracts."""
 
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.enums.operation import ActionMode
-from setup_system_sdk.contracts.enums.permissions import Permission
-from setup_system_sdk.contracts.manifests import Action
-from setup_system_sdk.runtime.bindings import local_action
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.registry import PluginDefinition
+from __future__ import annotations
 
 from setup_plugin_codex import account, artifacts, configuration
 from setup_plugin_codex import actions as handlers
 from setup_plugin_codex.actions import PluginActions
 from setup_plugin_codex.enums import ClientAction
 from setup_plugin_codex.models import McpServer, Project, Settings, SignIn
+from setup_system.sdk.access import Permission
+from setup_system.sdk.plugins import (
+    Action,
+    ActionMode,
+    Inputs,
+    LifecycleAction,
+    PluginContext,
+    PluginDefinition,
+    local_action,
+)
 
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
-    """Bind action services to this worker request."""
+    """Bind action services to the current extension context."""
     services = PluginActions(context)
     return PluginDefinition(
+        name="Codex CLI",
         settings_model=Settings,
         services=services,
         actions=(
@@ -29,7 +33,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Check Codex",
                     mode=ActionMode.READ_ONLY,
                     step_key="check",
-                    contract_version="2",
                 ),
                 Settings,
                 Inputs,
@@ -41,10 +44,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Install official CLI",
                     mode=ActionMode.MUTATION,
                     step_key="install",
-                    contract_version="2",
                     target="install",
                     permissions=[Permission.USER_FILES],
-                    supports_rollback=True,
                 ),
                 Settings,
                 Inputs,
@@ -58,10 +59,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Update official CLI",
                     mode=ActionMode.MUTATION,
                     step_key="update",
-                    contract_version="2",
                     target="update",
                     permissions=[Permission.USER_FILES],
-                    supports_rollback=True,
                 ),
                 Settings,
                 Inputs,
@@ -75,10 +74,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Configure client",
                     mode=ActionMode.MUTATION,
                     step_key="configure",
-                    contract_version="2",
                     target="configure",
                     permissions=[Permission.USER_FILES],
-                    supports_rollback=True,
                 ),
                 Settings,
                 Project,
@@ -92,7 +89,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Sign in",
                     mode=ActionMode.MUTATION,
                     step_key="login",
-                    contract_version="2",
                     page="accounts",
                     target="login",
                     permissions=[Permission.ACCOUNT_STATUS, Permission.NATIVE_TERMINAL],
@@ -113,7 +109,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Account status",
                     mode=ActionMode.READ_ONLY,
                     step_key="status",
-                    contract_version="2",
                     page="accounts",
                     permissions=[Permission.ACCOUNT_STATUS],
                 ),
@@ -127,7 +122,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Sign out",
                     mode=ActionMode.MUTATION,
                     step_key="logout",
-                    contract_version="2",
                     page="accounts",
                     target="logout",
                     permissions=[Permission.ACCOUNT_STATUS],
@@ -144,7 +138,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Manage MCP servers",
                     mode=ActionMode.MANUAL,
                     step_key="mcp",
-                    contract_version="2",
                 ),
                 Settings,
                 Inputs,
@@ -156,7 +149,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Manage skills",
                     mode=ActionMode.MANUAL,
                     step_key="skills",
-                    contract_version="2",
                 ),
                 Settings,
                 Inputs,
@@ -168,7 +160,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Uninstall managed CLI",
                     mode=ActionMode.MUTATION,
                     step_key="uninstall",
-                    contract_version="2",
                     cleanup_phase="program",
                     target="uninstall",
                     permissions=[Permission.USER_FILES],
@@ -185,10 +176,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Register a reviewed HTTPS MCP server",
                     mode=ActionMode.MUTATION,
                     step_key="configure-mcp",
-                    contract_version="2",
                     target="configure-mcp",
                     permissions=[Permission.USER_FILES],
-                    supports_rollback=True,
                 ),
                 Settings,
                 McpServer,

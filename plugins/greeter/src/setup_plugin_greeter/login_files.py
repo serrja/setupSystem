@@ -1,24 +1,17 @@
-"""Protect login destinations and record known system file ownership."""
+"""Read and publish protected graphical login files."""
 
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import stat
 import tempfile
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
-from pydantic import Field
-from setup_system_debian_platform.system_facts import FileMode
-from setup_system_sdk.contracts.base import ContractModel
-from setup_system_sdk.contracts.constraints import Digest, FrozenMap
+from setup_system.sdk.plugins import Inputs
 
 
-@dataclass(frozen=True)
-class DesktopPaths:
+class DesktopPaths(Inputs):
     boundary: Path = Path("/")
     config: Path = Path("/etc/greetd/setup-system.toml")
     unit_dropin: Path = Path("/etc/systemd/system/greetd.service.d/50-setup-system.conf")
@@ -28,36 +21,12 @@ class DesktopPaths:
     registry: Path = Path("/etc/setup-system/login-users")
     bridge: Path = Path("/usr/local/libexec/setup-system/login-session")
     style: Path = Path("/usr/local/share/setup-system/login/greeter.css")
-    receipt: Path = Path("/var/lib/setup-system/desktop.json")
-    backups: Path = Path("/var/lib/setup-system/desktop-backups")
-
-
-class LoginFileState(ContractModel):
-    sha256: Digest
-    mode: FileMode
-
-
-class LoginReceipt(ContractModel):
-    schema_version: Literal[1] = Field(alias="schema")
-    owner: Literal["setupSystem"]
-    files: FrozenMap[str, LoginFileState]
-    grub_sha256: str | None = Field(None, pattern="^[a-f0-9]{64}$")
-    grub_inputs_sha256: str | None = Field(None, pattern="^[a-f0-9]{64}$")
 
 
 class LoginFiles:
     def __init__(self, paths: DesktopPaths, owner_uid: int) -> None:
         self.paths = paths
         self.owner_uid = owner_uid
-
-    def receipt(self) -> LoginReceipt | None:
-        content = self.read(self.paths.receipt)
-        if content is None:
-            return None
-        try:
-            return LoginReceipt.model_validate_json(content, strict=True)
-        except ValueError as error:
-            raise ValueError("Invalid desktop management receipt") from error
 
     def check_path(self, path: Path, *, leaf_link: bool = False) -> None:
         if not path.is_absolute() or ".." in path.parts or any(ord(c) < 32 for c in str(path)):
@@ -137,32 +106,3 @@ class LoginFiles:
                 os.close(directory_fd)
         finally:
             Path(temporary).unlink(missing_ok=True)
-
-    def backup(self, path: Path, content: bytes, mode: int) -> Path:
-        identity = hashlib.sha256(str(path).encode()).hexdigest()
-        digest = hashlib.sha256(content).hexdigest()
-        saved = self.paths.backups / identity / digest
-        existing = self.read(saved, limit=16 * 1024 * 1024)
-        if existing is None:
-            self.write(saved, content, 0o600, private=True, limit=16 * 1024 * 1024)
-            self.write(
-                saved.with_suffix(".json"),
-                json.dumps({"path": str(path), "mode": mode, "sha256": digest}).encode() + b"\n",
-                0o600,
-                private=True,
-            )
-        elif existing != content:
-            raise ValueError("Desktop backup conflicts with its recorded digest")
-        return saved
-
-    def prepare_area(self, path: Path, *, private: bool) -> Path:
-        self.ensure_parent(path, private=private)
-        area = Path(tempfile.mkdtemp(prefix=".setup-system-login-", dir=path.parent))
-        area.chmod(0o700)
-        return area
-
-    def move_new(self, source: Path, destination: Path) -> None:
-        """Move one root-owned name between previously checked directories."""
-        from setup_system_sdk.adapters.posix.atomic_rename import move_new
-
-        move_new(source, destination, check_directory=self.check_path)

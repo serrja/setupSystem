@@ -8,18 +8,10 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "ChatGPT workstation plugin"
 license = "MIT"
-dependencies = ["setup-system-sdk>=4,<5", "pydantic>=2.10,<3"]
+dependencies = ["setup-system>=0.7.0.dev0,<1", "pydantic>=2.10,<3"]
 
 [project.entry-points."setup_system.plugins"]
 chatgpt = "setup_plugin_chatgpt.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_plugin_chatgpt"]
-
-[tool.setup-system.manifest]
-name = "ChatGPT"
-author = "serrja"
-source = "https://github.com/serrja/setupSystem"
-capabilities = ["debian-package"]
-dependencies = []
-pages = ["Overview", "Settings", "Actions", "Managed resources", "History", "Help"]

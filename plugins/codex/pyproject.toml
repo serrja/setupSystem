@@ -8,19 +8,10 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "Codex CLI workstation plugin"
 license = "MIT"
-dependencies = ["setup-system-foot-terminal>=1,<2", "setup-system-sdk>=4,<5", "pydantic>=2.10,<3", "tomlkit>=0.13,<1"]
+dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system-foot-terminal>=1,<2", "setup-system>=0.7.0.dev0,<1", "pydantic>=2.10,<3", "tomlkit>=0.13,<1"]
 
 [project.entry-points."setup_system.plugins"]
 codex = "setup_plugin_codex.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_plugin_codex"]
-
-[tool.setup-system.manifest]
-session_fields = ["CODEX_HOME"]
-name = "Codex CLI"
-author = "serrja"
-source = "https://github.com/serrja/setupSystem"
-capabilities = ["project-settings", "model-list", "authorizations"]
-dependencies = []
-pages = ["Overview", "Settings", "Actions", "Managed resources", "History", "Help"]

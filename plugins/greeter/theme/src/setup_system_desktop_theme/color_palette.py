@@ -1,5 +1,7 @@
 """Named native desktop color roles supplied by a reviewed theme."""
 
+from __future__ import annotations
+
 from typing import Annotated
 
 from pydantic import Field

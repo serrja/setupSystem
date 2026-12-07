@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/flock -xn /run/setup-system /var/lib/setup-system/python/bin/python -I -B -m setup_plugin_debian.adapters.launcher "$@"

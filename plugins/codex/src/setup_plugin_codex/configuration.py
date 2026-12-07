@@ -1,26 +1,26 @@
 """Manage official Codex binaries, scoped configuration, and reviewed instructions."""
 
+from __future__ import annotations
+
 import hashlib
 import os
 import tomllib
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 import tomlkit
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.operations.files.managed_text import managed_block
-from setup_system_sdk.operations.files.publication import FilePublication
-from setup_system_sdk.operations.files.user_storage import (
+from setup_plugin_linux.files.managed_text import managed_block
+from setup_plugin_linux.files.publication import FilePublication
+from setup_plugin_linux.files.user_storage import (
     capture_receipt,
     checked_directory,
     inside_home,
 )
-from setup_system_sdk.runtime.bindings import ActionCall, bounded
 
 from setup_plugin_codex.account import program
 from setup_plugin_codex.models import McpServer, PolicySource, Project, Settings
+from setup_system.sdk.paths import PathService
+from setup_system.sdk.plugins import ActionCall, Outcome, Plan, Result, bounded
 
 from . import client
 
@@ -38,8 +38,10 @@ def paths(inputs: Project) -> tuple[Path, Path]:
         config = project / ".codex"
         instructions = project
     else:
-        config = inside_home(Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")))
-        if config == Path.home():
+        config = inside_home(
+            Path(os.environ.get("CODEX_HOME", PathService().current_user().home / ".codex"))
+        )
+        if config == PathService().current_user().home:
             raise ValueError("Select a dedicated Codex configuration directory")
         instructions = config
     path = config / "config.toml"
@@ -106,13 +108,13 @@ def project_files(call: ActionCall[Settings, Project]) -> dict[Path, bytes]:
     return desired
 
 
-@dataclass(frozen=True)
 class ClientFiles[I: Project]:
-    render: Callable[[ActionCall[Settings, I]], dict[Path, bytes]]
+    def __init__(self, render: Callable[[ActionCall[Settings, I]], dict[Path, bytes]]) -> None:
+        self.render = render
 
     def publication(self, call: ActionCall[Settings, I]) -> FilePublication:
         return FilePublication(
-            lambda _action, _s, _i: self.render(call), lambda _path: 0o600, False, call.holdings
+            lambda _action, _s, _i: self.render(call), lambda _path: 0o600, False
         )
 
     async def plan(self, call: ActionCall[Settings, I]) -> Plan:
@@ -136,8 +138,12 @@ async def project_plan(call: ActionCall[Settings, Project]) -> Plan:
     settings = call.settings
     if settings.model or settings.effort:
         available = await client.models(call.io, program())
-        if settings.model not in available or (
-            settings.effort and settings.effort not in available[settings.model]
+        model = settings.model
+        if (
+            available is None
+            or model is None
+            or model not in available
+            or (settings.effort and settings.effort not in available[model])
         ):
             return Plan(
                 outcome=Outcome.BLOCKED,

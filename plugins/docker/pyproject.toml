@@ -8,18 +8,10 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "Docker workstation plugin"
 license = "MIT"
-dependencies = ["setup-system-foot-terminal>=1,<2", "setup-system-sdk>=4,<5", "pydantic>=2.10,<3"]
+dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system-foot-terminal>=1,<2", "setup-system>=0.7.0.dev0,<1", "pydantic>=2.10,<3"]
 
 [project.entry-points."setup_system.plugins"]
 docker = "setup_plugin_docker.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_plugin_docker"]
-
-[tool.setup-system.manifest]
-name = "Docker"
-author = "serrja"
-source = "https://github.com/serrja/setupSystem"
-capabilities = ["rootless", "rootful", "contexts"]
-dependencies = []
-pages = ["Overview", "Settings", "Actions", "Managed resources", "History", "Help"]

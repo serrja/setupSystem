@@ -14,11 +14,12 @@ from pathlib import Path
 
 import anyio
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
-from setup_system_sdk.contracts.enums.operation import CancellationPolicy
+from setup_plugin_linux.authorization import NativeProcess
 
 from setup_plugin_debian.adapters.layout import INSTALLED, require_installed_resource
 from setup_plugin_debian.adapters.platform import current_target
+from setup_system.sdk.plugins import CancellationPolicy
+from setup_system.sdk.processes import ThreadIO, run_native
 
 
 class Mode(StrEnum):
@@ -56,20 +57,23 @@ class Confirmation(BaseModel):
 
 
 def catalog(
-    io: WorkerThreadIO,
-) -> dict[str, Candidate]:
+    io: ThreadIO,
+) -> dict[str, Candidate] | None:
     relative = "plugins/cleanup/setup_plugin_cleanup/resources/candidates.toml"
     source = INSTALLED / relative
     require_installed_resource(io, source, relative)
     with source.open("rb") as stream:
-        return TypeAdapter(dict[str, Candidate]).validate_python(tomllib.load(stream)["candidates"])
+        data = TypeAdapter(dict[str, Candidate]).validate_python(tomllib.load(stream)["candidates"])
+        return data or None
 
 
-def command(io: WorkerThreadIO, *argv: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def command(io: ThreadIO, *argv: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     return io.command(list(argv), env=ENV, stdin=subprocess.DEVNULL, check=check, timeout=30)
 
 
-def inventory(io: WorkerThreadIO, names: list[str], mode: Mode, arch: str) -> list[Package]:
+def inventory(io: ThreadIO, names: list[str], mode: Mode, arch: str) -> list[Package] | None:
+    if not names:
+        return None
     query = command(
         io,
         "/usr/bin/dpkg-query",
@@ -107,7 +111,7 @@ def inventory(io: WorkerThreadIO, names: list[str], mode: Mode, arch: str) -> li
             raise ValueError("Cannot verify the complete dpkg removal inventory.")
     else:
         query.check_returncode()
-    return sorted(result, key=lambda p: p.name)
+    return sorted(result, key=lambda p: p.name) if result else None
 
 
 def verify_simulation(text: str, packages: list[Package], mode: Mode) -> None:
@@ -127,7 +131,7 @@ def verify_simulation(text: str, packages: list[Package], mode: Mode) -> None:
             raise ValueError("Installed package or architecture differs from the APT plan.")
 
 
-def surviving_editor(io: WorkerThreadIO, path: Path, removed: set[str]) -> bool:
+def surviving_editor(io: ThreadIO, path: Path, removed: set[str]) -> bool:
     target = path.resolve()
     if not target.is_file() or not os.access(target, os.X_OK):
         return False
@@ -138,7 +142,7 @@ def surviving_editor(io: WorkerThreadIO, path: Path, removed: set[str]) -> bool:
     )
 
 
-def verify_editors(io: WorkerThreadIO, removed: set[str]) -> None:
+def verify_editors(io: ThreadIO, removed: set[str]) -> None:
     editor = Path("/usr/bin/editor")
     backup = [Path("/usr/bin") / name for name in ("vi", "ex", "ed", "nano", "vim.basic")]
     if not surviving_editor(io, editor, removed):
@@ -150,12 +154,14 @@ def verify_editors(io: WorkerThreadIO, removed: set[str]) -> None:
 
 
 def preview(
-    io: WorkerThreadIO, mode: Mode, selected: list[str], uid: int, config: Path
-) -> list[Package]:
+    io: ThreadIO, mode: Mode, selected: list[str], uid: int, config: Path
+) -> list[Package] | None:
     arch, supported = current_target(io)
     if not supported:
         raise ValueError("This removal policy requires Debian 13.")
     candidates = catalog(io)
+    if candidates is None:
+        raise ValueError("The protected cleanup catalog has no candidates")
     if (
         not selected
         or len(selected) != len(set(selected))
@@ -163,8 +169,12 @@ def preview(
     ):
         raise ValueError("Choose distinct reviewed package candidates.")
     packages = inventory(io, selected, mode, arch)
+    if packages is None:
+        if mode == Mode.AUTOREMOVE:
+            verify_simulation(command(io, "/usr/bin/apt-get", "--simulate", mode).stdout, [], mode)
+        return None
     selection = [p.name for p in packages]
-    if packages or mode == Mode.AUTOREMOVE:
+    if selection:
         args = [] if mode == Mode.AUTOREMOVE else ["--", *selection]
         response = command(io, "/usr/bin/apt-get", "--simulate", mode, *args)
         verify_simulation(response.stdout, packages, mode)
@@ -178,7 +188,7 @@ def digest(packages: list[Package]) -> str:
     return hashlib.sha256(boot + TypeAdapter(list[Package]).dump_json(packages)).hexdigest()
 
 
-def apply(io: WorkerThreadIO, confirmation: Confirmation) -> None:
+def apply(io: ThreadIO, confirmation: Confirmation) -> None:
     if os.geteuid() != 0:
         raise ValueError("Authenticate with sudo to remove the confirmed package closure.")
     catalog(io)
@@ -219,4 +229,6 @@ if __name__ == "__main__":
     data = sys.stdin.buffer.read(32769)
     if len(data) > 32768:
         sys.exit(2)
-    anyio.run(native_call, lambda io: apply(io, Confirmation.model_validate_json(data)))
+    anyio.run(
+        run_native, lambda io: apply(io, Confirmation.model_validate_json(data)), NativeProcess()
+    )

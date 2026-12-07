@@ -6,39 +6,38 @@ import hashlib
 import stat
 from importlib.resources import files as package_files
 from pathlib import Path
-from uuid import UUID
 
 from pydantic import TypeAdapter
+from setup_plugin_linux.posix.system_paths import protected
 from setup_system_debian_platform.native import current_target, run_native_play
 from setup_system_debian_platform.packages import PackageResource
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.posix.system_paths import protected
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs, Values
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.enums.operation import CancellationPolicy, Outcome
-from setup_system_sdk.contracts.enums.permissions import Permission
-from setup_system_sdk.contracts.enums.resources import FileResourceKind, ResourceOwnership
-from setup_system_sdk.contracts.operations import (
-    Plan,
-    Receipt,
-    Result,
-    Snapshot,
-    StepPlan,
-    StepReview,
-)
-from setup_system_sdk.contracts.providers import CapabilityRequest
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.operations.files.system_files import write_system
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_plymouth.enums import ResourceKind
 from setup_plugin_plymouth.models import Confirmation
+from setup_system.sdk.access import NativeAction, Permission
+from setup_system.sdk.plugins import (
+    ActionServices,
+    CancellationPolicy,
+    FileResourceKind,
+    Inputs,
+    LifecycleAction,
+    Outcome,
+    Plan,
+    PluginContext,
+    Resource,
+    ResourceOwnership,
+    Result,
+    StepPlan,
+    StepReview,
+    Values,
+    run_sync,
+)
+from setup_system.sdk.processes import ThreadIO
+from setup_system.sdk.settings import PluginSettings
+from setup_system.sdk.system import CapabilityRequest
 
 from . import boot
-from .recovery import BootRecovery
+from .boot_files import backup_files, digest
 
 FOLDER = Path(str(package_files("setup_plugin_plymouth").joinpath("resources")))
 
@@ -54,7 +53,7 @@ async def platform_facts(context: PluginContext | None, detail: str = "target") 
 
 
 def prepare(
-    io: WorkerThreadIO, action: str, packages: Plan | None = None, supported: bool | None = None
+    io: ThreadIO, action: str, packages: Plan | None = None, supported: bool | None = None
 ) -> Plan:
     if action not in {
         LifecycleAction.INSTALL,
@@ -104,7 +103,7 @@ def prepare(
             Resource(
                 kind=FileResourceKind.FILE,
                 identity=str(path),
-                before=boot.digest(path),
+                before=digest(path),
                 after=hashlib.sha256(content).hexdigest(),
                 ownership=ResourceOwnership.MODIFIED
                 if path.exists()
@@ -133,9 +132,6 @@ def prepare(
         if ready and (not packages or packages.outcome == Outcome.NO_CHANGES)
         else Outcome.READY,
     )
-
-
-BOOT_STEP_VERSION = "2"
 
 
 class PluginActions(ActionServices):
@@ -168,7 +164,6 @@ class PluginActions(ActionServices):
             step_key="packages",
             payload={
                 "action": action_id,
-                "release_digest": context.executor.release_digest,
                 "consumer": "plymouth",
                 "inputs": {},
             },
@@ -184,13 +179,9 @@ class PluginActions(ActionServices):
         def local(key: str, proposal: Plan) -> StepPlan:
             return StepPlan(
                 step_key=key,
-                executor=context.executor,
+                plugin_id=context.plugin_id,
                 handler=action_id,
-                contract_version=context.action.contract_version
-                if context.action
-                else BOOT_STEP_VERSION,
                 permissions=frozenset({Permission.ROOT}),
-                lock_keys=("boot.config",),
                 cancellation=CancellationPolicy.SAFE_BOUNDARY,
                 review=StepReview.from_plan(proposal),
                 resources=tuple(proposal.resources),
@@ -199,7 +190,7 @@ class PluginActions(ActionServices):
         if packages and packages.outcome == Outcome.READY:
             resource = Resource(
                 kind=ResourceKind.BOOT_BACKUP,
-                identity=str(context.operation_id),
+                identity=config.resource(ResourceKind.BOOT).identity,
                 after=config.resource(ResourceKind.BOOT).identity,
                 ownership=ResourceOwnership.CREATED,
             )
@@ -219,22 +210,6 @@ class PluginActions(ActionServices):
             resources=[r for step in steps for r in step.resources],
             steps=tuple(steps),
         )
-
-    async def readback(
-        self, step: StepPlan, receipt: Receipt | None, context: PluginContext
-    ) -> Result:
-        plan = step.proposal()
-        if step.step_key == "backup":
-            (row,) = step.resources
-            stamp = backup_stamp(context.operation_id)
-            protected(stamp, directory=False)
-            ok = stamp.exists() and stamp.read_text() == row.after
-            return Result.observed(
-                outcome=Outcome.COMPLETE if ok else Outcome.UNKNOWN_OUTCOME,
-                message="Checked protected boot backup evidence",
-                resources=list(step.resources) if ok else [],
-            )
-        return await run_sync(observe_boot, self.io, plan)
 
     async def verify(
         self,
@@ -259,8 +234,10 @@ class PluginActions(ActionServices):
                     )
                 )
                 result = Result.model_validate(facts["result"])
+            elif step.step_key == "backup":
+                continue
             else:
-                result = await self.readback(step, None, context)
+                result = await run_sync(observe_boot, self.io, step.proposal())
             if result.outcome not in {
                 Outcome.COMPLETE,
                 Outcome.CHANGED,
@@ -276,7 +253,7 @@ class PluginActions(ActionServices):
         )
 
 
-def observe_boot(io: WorkerThreadIO, plan: Plan) -> Result:
+def observe_boot(io: ThreadIO, plan: Plan) -> Result:
     facts = boot.inspect_unlock(io)
     if facts.blockers or not facts.identity or not boot.is_current(io, None):
         return Result(outcome=Outcome.PARTIAL, message="Boot file readback is incomplete.")
@@ -289,7 +266,7 @@ def observe_boot(io: WorkerThreadIO, plan: Plan) -> Result:
         if row.kind == ResourceKind.BOOT:
             actual = facts.identity
         elif row.kind == FileResourceKind.FILE:
-            actual = boot.digest(path)
+            actual = digest(path)
             if actual is None or actual != row.after:
                 break
         elif row.kind == ResourceKind.BOOT_FILE:
@@ -315,23 +292,19 @@ def observe_boot(io: WorkerThreadIO, plan: Plan) -> Result:
     )
 
 
-def backup_stamp(operation: UUID) -> Path:
-    return boot.STATE.parent / "verified-backups" / str(operation)
-
-
-def apply_native_step(io: WorkerThreadIO, snapshot: Snapshot, step: StepPlan) -> None:
+def apply_native_step(io: ThreadIO, request: NativeAction, step: StepPlan) -> None:
     confirmation = Confirmation.model_validate(
         {
-            "action": snapshot.action_id,
+            "action": request.action_id,
             "plan": step.proposal().model_dump(mode="json"),
             "step_key": step.step_key,
-            "operation": snapshot.operation_id,
+            "operation": request.operation_id,
         }
     )
     run_native_play(io, "plymouth", "configure.yml", confirmation.model_dump(mode="json"), "sudo")
 
 
-def apply_boot(io: WorkerThreadIO, change: Confirmation) -> None:
+def apply_boot(io: ThreadIO, change: Confirmation) -> None:
     import os
 
     if os.geteuid() != 0 or not current_target(io)[1]:
@@ -343,7 +316,7 @@ def apply_boot(io: WorkerThreadIO, change: Confirmation) -> None:
         (row,) = change.plan.resources
         if (row.kind, row.identity, row.after) != (
             "boot-backup",
-            str(change.operation),
+            observed.identity,
             observed.identity,
         ):
             raise ValueError("Boot backup identity changed")
@@ -358,15 +331,9 @@ def apply_boot(io: WorkerThreadIO, change: Confirmation) -> None:
         )
         for path in paths:
             protected(path, directory=False)
-        BootRecovery(destination, boot._kernel(), paths)
+        backup_files(destination, paths)
         if boot.inspect_unlock(io).identity != observed.identity:
             raise ValueError("Boot state changed during backup")
-        write_system(
-            backup_stamp(change.operation),
-            observed.identity.encode(),
-            mode=0o644,
-            parent_mode=0o755,
-        )
         return
     current = prepare(io, change.action)
     if (

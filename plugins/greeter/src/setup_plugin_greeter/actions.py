@@ -7,30 +7,35 @@ from importlib.resources import files
 from importlib.resources import files as package_files
 from pathlib import Path
 
+from setup_plugin_linux.files.directories import user_directories
+from setup_plugin_linux.posix.account_identity import TargetUser
+from setup_plugin_linux.posix.identity import resolve_target, user_environment
 from setup_system_debian_platform.native import (
     current_boot_identity,
     current_target,
     run_native_play,
 )
 from setup_system_debian_platform.system_facts import SystemSnapshot
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.posix.account_identity import TargetUser
-from setup_system_sdk.adapters.posix.identity import resolve_target, user_environment
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs, Values
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import FileResourceKind, ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.providers import CapabilityRequest
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.operations.files.directories import user_directories
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_greeter.enums import PluginAction, ResourceKind
 from setup_plugin_greeter.models import Confirmation
+from setup_system.sdk.plugins import (
+    ActionServices,
+    FileResourceKind,
+    Inputs,
+    LifecycleAction,
+    Outcome,
+    Plan,
+    PluginContext,
+    Resource,
+    ResourceOwnership,
+    Result,
+    Values,
+    run_sync,
+)
+from setup_system.sdk.processes import ThreadIO
+from setup_system.sdk.settings import PluginSettings
+from setup_system.sdk.system import CapabilityRequest
 
 from .login import DesktopSystem
 from .models import DesktopPlan
@@ -49,7 +54,7 @@ async def platform_facts(context: PluginContext | None, detail: str = "target") 
 
 
 def facts(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     user: TargetUser,
     roots: dict[str, Path],
     session: SystemSnapshot | None = None,
@@ -62,7 +67,7 @@ def facts(
 
 
 def snapshot(
-    io: WorkerThreadIO, session: SystemSnapshot | None = None, boot: str | None = None
+    io: ThreadIO, session: SystemSnapshot | None = None, boot: str | None = None
 ) -> tuple[DesktopPlan, Confirmation]:
     user = resolve_target(None)
     roots = user_directories()
@@ -76,7 +81,7 @@ def snapshot(
 
 
 def activate_plan(
-    io: WorkerThreadIO, session: SystemSnapshot | None = None, boot: str | None = None
+    io: ThreadIO, session: SystemSnapshot | None = None, boot: str | None = None
 ) -> Plan:
     native, confirmation = snapshot(io, session, boot)
     rows = [
@@ -197,7 +202,7 @@ class PluginActions(ActionServices):
 
 
 def apply_native(
-    io: WorkerThreadIO, action_id: str, settings: PluginSettings, inputs: Inputs, plan: Plan
+    io: ThreadIO, action_id: str, settings: PluginSettings, inputs: Inputs, plan: Plan
 ) -> None:
     if action_id != PluginAction.ACTIVATE_LOGIN or activate_plan(io) != plan:
         raise ValueError("Login consent changed.")
@@ -210,7 +215,7 @@ def apply_native(
     run_native_play(io, "greeter", "activate.yml", confirmation.model_dump(mode="json"), "sudo")
 
 
-def activate(io: WorkerThreadIO, change: Confirmation) -> None:
+def activate(io: ThreadIO, change: Confirmation) -> None:
     if not current_target(io)[1] or current_boot_identity(io) != change.boot:
         raise ValueError("Boot identity changed.")
     account = resolve_target(change.user)

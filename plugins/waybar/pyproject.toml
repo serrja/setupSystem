@@ -8,18 +8,10 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "Waybar desktop configuration"
 license = "MIT"
-dependencies = ["setup-system-desktop-theme>=1,<2", "setup-system-sdk>=4,<5"]
+dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system-desktop-theme>=1,<2", "setup-system>=0.7.0.dev0,<1"]
 
 [project.entry-points."setup_system.plugins"]
 waybar = "setup_plugin_waybar.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_plugin_waybar"]
-
-[tool.setup-system.manifest]
-name = "Waybar"
-author = "serrja"
-source = "https://github.com/serrja/setupSystem"
-capabilities = []
-dependencies = []
-pages = []

@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, StrictBool, StrictInt
-from setup_system_sdk.contracts.base import ContractModel
+
+from setup_system.sdk.plugins import ContractModel
 
 FileMode = Annotated[StrictInt, Field(ge=0, le=0o7777)]
 

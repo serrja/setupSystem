@@ -1,5 +1,7 @@
 """Package transactions offered by the Debian capability provider."""
 
+from __future__ import annotations
+
 from enum import StrEnum
 
 

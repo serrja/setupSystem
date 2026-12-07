@@ -3,20 +3,12 @@
 from __future__ import annotations
 
 import base64
-import hashlib
 import os
 import re
-from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal, Protocol
 
 from pydantic import JsonValue, TypeAdapter
-from setup_system_sdk.adapters.posix.system_paths import protected
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.native_execution import TrustedExecution
-from setup_system_sdk.contracts.operations import Plan, Result
 
 from setup_plugin_debian.adapters.layout import (
     INSTALLED,
@@ -24,6 +16,9 @@ from setup_plugin_debian.adapters.layout import (
     NATIVE_PYTHON,
     require_installed_resource,
 )
+from setup_system.sdk.plugins import Inputs, Plan, Result
+from setup_system.sdk.processes import ThreadIO
+from setup_system.sdk.settings import PluginSettings
 
 _LIMIT = 262144
 _EXTRA = TypeAdapter(dict[str, JsonValue])
@@ -46,7 +41,7 @@ def public_parameters(extra: dict[str, JsonValue]) -> str:
 
 
 def run_native_play(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     plugin_id: str,
     playbook: str,
     extra: dict[str, JsonValue],
@@ -61,26 +56,11 @@ def run_native_play(
         raise ValueError("Invalid protected plugin playbook identity.")
     owner = "debian" if playbook in {"@apt", "@cleanup"} else plugin_id
     recipe = {"@apt": "apt.yml", "@cleanup": "cleanup.yml"}.get(playbook, playbook)
-    descriptor = Path("/etc/setup-system/executors") / (owner + ".json")
-    protected(descriptor, directory=False)
-    record = TrustedExecution.model_validate_json(descriptor.read_bytes())
-    if record.authorization_method.value != method:
-        raise ValueError("Native authorization method differs from the installed executor")
-    manifest = record.manifest_path
-    if (
-        record.plugin_id != owner
-        or manifest not in record.resources
-        or not manifest.is_relative_to(INSTALLED / "plugins" / owner)
-    ):
-        raise ValueError("Native recipe manifest differs from its installed descriptor")
-    protected(manifest, directory=False)
-    source = manifest.parent / "resources" / recipe
-    expected = record.resources.get(source)
-    if expected is None:
-        raise ValueError(f"Native recipe {recipe} is absent from the installed executor")
-    require_installed_resource(io, source, source.relative_to(INSTALLED).as_posix())
-    if hashlib.sha256(source.read_bytes()).hexdigest() != expected:
-        raise ValueError(f"Native recipe {recipe} differs from the installed executor digest")
+    if method != "sudo" or owner not in {"debian", "greeter", "plymouth", "regional", "snap"}:
+        raise ValueError("This play has no installed authorization route")
+    relative = f"plugins/{owner}/setup_plugin_{owner}/resources/{recipe}"
+    source = INSTALLED / relative
+    require_installed_resource(io, source, relative)
     with TemporaryDirectory(prefix="setup-system-ansible-") as stage:
         io.command(
             [

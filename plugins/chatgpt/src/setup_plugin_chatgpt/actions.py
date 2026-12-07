@@ -1,13 +1,14 @@
 """Manage ChatGPT through its supported Debian package and native interface."""
 
+from __future__ import annotations
+
 from enum import StrEnum
 from importlib.resources import files as package_files
 from pathlib import Path
 from typing import ClassVar
 
-from setup_system_sdk.runtime.services import ActionServices
-
 from setup_plugin_chatgpt.enums import PluginAction
+from setup_system.sdk.plugins import ActionServices
 
 
 class PluginActions(ActionServices):

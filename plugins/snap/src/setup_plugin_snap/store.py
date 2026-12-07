@@ -8,9 +8,9 @@ from enum import StrEnum
 import httpx
 import yaml
 from pydantic import BaseModel, Field, TypeAdapter
-from setup_system_sdk.contracts.common import Inputs
 
 from setup_plugin_snap.catalog import STORE, CatalogIdentity, Confinement, SnapName
+from setup_system.sdk.plugins import Inputs
 
 
 class Revision(Inputs):

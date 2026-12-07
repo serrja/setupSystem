@@ -13,22 +13,26 @@ from setup_system_debian_platform.native import (
     current_target,
     run_native_play,
 )
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs, Values
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.providers import CapabilityRequest
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.delegation import delegated_plan
-from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_regional.enums import PluginAction, ResourceKind
 from setup_plugin_regional.models import Confirmation, Keyboard, Locale, Timezone
+from setup_system.sdk.plugins import (
+    ActionServices,
+    Inputs,
+    LifecycleAction,
+    Outcome,
+    Plan,
+    PluginContext,
+    Resource,
+    ResourceOwnership,
+    Result,
+    Values,
+    run_sync,
+)
+from setup_system.sdk.plugins.delegation import delegated_plan
+from setup_system.sdk.processes import ThreadIO
+from setup_system.sdk.settings import PluginSettings
+from setup_system.sdk.system import CapabilityRequest
 
 from . import regional
 from .models import RegionalKind
@@ -48,7 +52,7 @@ async def platform_facts(context: PluginContext | None, detail: str = "target") 
     )
 
 
-def choices(provider: str) -> list[str]:
+def choices(provider: str) -> list[str] | None:
     if provider == "timezone":
         return sorted(available_timezones())
     if provider == "locale":
@@ -66,10 +70,10 @@ def choices(provider: str) -> list[str]:
         )
     if provider == "keyboard":
         return xkb.keyboard_layouts()
-    return []
+    raise ValueError(f"Unknown regional choice provider {provider}")
 
 
-def change(io: WorkerThreadIO, action_id: str, inputs: Inputs, boot: str) -> Confirmation:
+def change(io: ThreadIO, action_id: str, inputs: Inputs, boot: str) -> Confirmation:
     setting: RegionalKind
     if action_id == PluginAction.TIMEZONE and isinstance(inputs, Timezone):
         setting, values = "timezone", [inputs.value]
@@ -80,12 +84,13 @@ def change(io: WorkerThreadIO, action_id: str, inputs: Inputs, boot: str) -> Con
     else:
         raise ValueError("Select an independent regional setting.")
     value = regional.validate(io, setting, ",".join(values))
-    if len(set(values)) != len(values) or not set(values).issubset(choices(setting)):
+    available = choices(setting)
+    if available is None or len(set(values)) != len(values) or not set(values).issubset(available):
         raise ValueError("Selected value is no longer available.")
     return Confirmation(setting=setting, value=value, before=regional.actual(setting), boot=boot)
 
 
-def prepare(io: WorkerThreadIO, action_id: str, inputs: Inputs, boot: str) -> Plan:
+def prepare(io: ThreadIO, action_id: str, inputs: Inputs, boot: str) -> Plan:
     request = change(io, action_id, inputs, boot)
     return Plan(
         summary=f"Set {request.setting} to {request.value}.",
@@ -116,12 +121,11 @@ class PluginActions(ActionServices):
         query: str,
         settings: PluginSettings,
         context: PluginContext | None = None,
-    ) -> list[str]:
-        return [
-            item
-            for item in await run_sync(choices, provider)
-            if query.casefold() in item.casefold()
-        ][:128]
+    ) -> list[str] | None:
+        rows = await run_sync(choices, provider)
+        if rows is None:
+            return None
+        return [item for item in rows if query.casefold() in item.casefold()] or None
 
     async def inspect(
         self, settings: PluginSettings, context: PluginContext | None = None
@@ -175,7 +179,7 @@ class PluginActions(ActionServices):
 
 
 def apply_native(
-    io: WorkerThreadIO, action_id: str, settings: PluginSettings, inputs: Inputs, plan: Plan
+    io: ThreadIO, action_id: str, settings: PluginSettings, inputs: Inputs, plan: Plan
 ) -> None:
     if not current_target(io)[1]:
         raise ValueError("Regional changes require Debian 13.")

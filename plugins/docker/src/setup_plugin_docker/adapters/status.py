@@ -1,7 +1,8 @@
 """Translate a submitted Docker CLI command to its uncertain or changed outcome."""
 
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Plan, Result
+from __future__ import annotations
+
+from setup_system.sdk.plugins import Outcome, Plan, Result
 
 
 def submitted(status: int, plan: Plan) -> Result:

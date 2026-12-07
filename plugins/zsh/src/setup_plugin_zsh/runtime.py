@@ -10,16 +10,16 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from setup_plugin_linux.files.file_publication import FileState, digest, observe
+from setup_plugin_linux.files.managed_files import apply_files, changed_files
+from setup_plugin_linux.files.managed_text import managed_block
+from setup_plugin_linux.files.templates import render_asset
+from setup_plugin_linux.files.user_storage import inside_home
 from setup_system_desktop_theme.palette import palette
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.file_receipts import FileState, digest
-from setup_system_sdk.operations.files.file_publication import observe
-from setup_system_sdk.operations.files.managed_files import apply_files, changed_files
-from setup_system_sdk.operations.files.managed_text import managed_block
-from setup_system_sdk.operations.files.templates import render_asset
-from setup_system_sdk.operations.files.user_storage import target_path
 
 from setup_plugin_zsh.facts import ShellStatus
+from setup_system.sdk.paths import PathService
+from setup_system.sdk.processes import ThreadIO
 
 
 def inspect_shell() -> ShellStatus:
@@ -63,7 +63,7 @@ def _targets(
     assets = root / "assets"
     if not (assets / "init.zsh").is_file():
         raise ValueError("Installed setupSystem package has no Zsh assets")
-    config_home = config_home or Path(os.environ.get("XDG_CONFIG_HOME") or status.home / ".config")
+    config_home = config_home or PathService().current_user().config_dir
     if not config_home.resolve().is_relative_to(status.home):
         raise ValueError("XDG_CONFIG_HOME outside home requires a scoped install")
     targets = {
@@ -88,7 +88,7 @@ def _targets(
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError(f"Startup target is not a regular file: {path}")
         if expected is not None:
-            target_path(path.relative_to(status.home).as_posix())
+            inside_home(path)
             expected[path] = observe(path)
         original = path.read_bytes() if path.exists() else None
         if expected is not None:
@@ -109,7 +109,7 @@ def _snapshot(
 ) -> tuple[dict[Path, bytes], dict[Path, FileState | None], set[Path]]:
     expected: dict[Path, FileState | None] = {}
     targets = _targets(root, status, expected=expected)
-    return targets, expected, set(changed_files(targets, expected=expected))
+    return targets, expected, set(changed_files(targets, expected=expected) or ())
 
 
 def plan_shell(root: Path) -> tuple[ShellStatus, list[tuple[Path, str]]]:
@@ -122,7 +122,7 @@ def plan_shell(root: Path) -> tuple[ShellStatus, list[tuple[Path, str]]]:
 
 
 def validate_shell(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     root: Path,
     zsh: Path,
     flags: tuple[str, ...] = ("-c", "-ic", "-lic"),
@@ -195,7 +195,7 @@ def validate_shell(
 
 
 def history_directory(status: ShellStatus) -> Path:
-    history_dir = Path(os.environ.get("XDG_STATE_HOME") or status.home / ".local/state") / "zsh"
+    history_dir = PathService().current_user().state_dir / "zsh"
     if not history_dir.resolve().is_relative_to(status.home):
         raise ValueError("XDG_STATE_HOME outside home requires a scoped install")
     if history_dir.is_symlink() or (history_dir.exists() and not history_dir.is_dir()):
@@ -204,8 +204,8 @@ def history_directory(status: ShellStatus) -> Path:
 
 
 def apply_shell(
-    io: WorkerThreadIO, root: Path, *, reviewed: dict[Path, FileState | None] | None = None
-) -> tuple[Path, list[tuple[Path, str]], ShellStatus]:
+    io: ThreadIO, root: Path, *, reviewed: dict[Path, FileState | None] | None = None
+) -> tuple[list[tuple[Path, str]], ShellStatus]:
     """Preserve the current shell, history and text outside managed startup blocks."""
     status = inspect_shell()
     if status.zsh is None:
@@ -220,4 +220,5 @@ def apply_shell(
         expected = reviewed
     results = [(path, "changed" if path in changes else "unchanged") for path in targets]
     validate_shell(io, root, status.zsh)
-    return apply_files(targets, expected=expected, directories=(history_dir,)), results, status
+    apply_files(targets, expected=expected, directories=(history_dir,))
+    return results, status

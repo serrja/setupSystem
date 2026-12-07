@@ -13,12 +13,13 @@ from collections.abc import Callable, Mapping
 from importlib.resources import files as package_files
 from pathlib import Path
 
+from setup_plugin_linux.files.templates import render_asset
+from setup_plugin_linux.posix.account_identity import TargetUser
 from setup_system_debian_platform.native import inspect_system
 from setup_system_debian_platform.system_facts import EncryptionState, SystemSnapshot
 from setup_system_desktop_theme.palette import desktop_style, palette
-from setup_system_sdk.adapters.posix.account_identity import TargetUser
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.operations.files.templates import render_asset
+
+from setup_system.sdk.processes import ThreadIO
 
 from .login_boot import manager_enabled
 from .login_files import LoginFiles
@@ -45,7 +46,7 @@ def default_target(command: Callable[[list[str]], subprocess.CompletedProcess[st
 
 
 def plan_login(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     root: Path,
     store: LoginFiles,
     command: Callable[[list[str]], subprocess.CompletedProcess[str]],
@@ -141,15 +142,6 @@ def plan_login(
         (paths.bridge, bridge_source, 0o755),
         (paths.style, greeter_style(root), 0o644),
     )
-    try:
-        receipt = store.receipt()
-        receipt_observed = store.fingerprint(paths.receipt)
-        observed_inputs[str(paths.receipt)] = receipt_observed
-    except PermissionError:
-        if os.geteuid() == 0:
-            raise
-        receipt, receipt_observed = None, None
-        deferred.append(str(paths.receipt))
     files: list[DesktopFile] = []
     for path, content, mode in desired:
         try:
@@ -166,11 +158,8 @@ def plan_login(
                 if observed is not None
                 else None
             )
-        if observed is not None and str(paths.receipt) not in deferred:
-            recorded = receipt.files.get(str(path)) if receipt is not None else None
-            desired_hash = hashlib.sha256(content).hexdigest()
-            if observed != desired_hash and (recorded is None or recorded.sha256 != observed):
-                raise ValueError(f"Unknown or edited desktop file preserved for review: {path}")
+        if observed is not None and observed != hashlib.sha256(content).hexdigest():
+            raise ValueError(f"Existing desktop configuration requires manual review: {path}")
         files.append(
             DesktopFile(
                 path=path, content=content, mode=mode, observed=observed, observed_mode=mode_before
@@ -195,5 +184,4 @@ def plan_login(
             observed=observed_inputs,
             deferred=tuple(deferred),
         ),
-        receipt_observed=receipt_observed,
     )

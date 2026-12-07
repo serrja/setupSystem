@@ -12,19 +12,20 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from collections.abc import Callable
 from importlib.resources import files as package_files
 from pathlib import Path
 
 from pydantic import TypeAdapter
+from setup_plugin_linux.files.system_files import write_system
+from setup_plugin_linux.files.system_publication import observe_file, publish_file
+from setup_plugin_linux.files.templates import render_asset
+from setup_plugin_linux.posix.system_paths import protected
 from setup_system_desktop_theme.palette import palette
-from setup_system_sdk.adapters.posix.system_paths import protected
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.operations.files.templates import render_asset
 
+from setup_system.sdk.processes import ThreadIO
+
+from .boot_files import backup_files, copy_verified, digest
 from .models import UnlockPlan
-from .recovery import BootRecovery
-from .recovery import digest as digest
 
 BOOT = Path("/boot")
 SYS = Path("/sys")
@@ -44,7 +45,7 @@ BOOT_TOOLS = (
 )
 
 
-def _command(io: WorkerThreadIO, args: list[str]) -> str:
+def _command(io: ThreadIO, args: list[str]) -> str:
     return io.command(
         args,
         check=True,
@@ -58,7 +59,7 @@ def _command(io: WorkerThreadIO, args: list[str]) -> str:
     ).stdout
 
 
-def _mount(io: WorkerThreadIO, path: str) -> tuple[str, str, str]:
+def _mount(io: ThreadIO, path: str) -> tuple[str, str, str]:
     info = _command(
         io,
         [
@@ -76,7 +77,7 @@ def _mount(io: WorkerThreadIO, path: str) -> tuple[str, str, str]:
     return info[0], info[1], info[2]
 
 
-def _layers(io: WorkerThreadIO, source: str) -> list[list[str]]:
+def _layers(io: ThreadIO, source: str) -> list[list[str]]:
     return [
         line.split()
         for line in _command(
@@ -95,7 +96,7 @@ def _layers(io: WorkerThreadIO, source: str) -> list[list[str]]:
 
 
 def _efi_loader(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> str:
     lines = _command(io, ["/usr/bin/efibootmgr", "-v"]).splitlines()
     current = next(
@@ -123,7 +124,7 @@ def _kernel() -> str:
 
 
 def _identity(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> str:
     kernel = _kernel()
     root, boot, esp = _mount(io, "/"), _mount(io, "/boot"), _mount(io, "/boot/efi")
@@ -187,7 +188,7 @@ def prerequisites() -> tuple[str, ...]:
 
 
 def inspect_unlock(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> UnlockPlan:
     try:
         identity = _identity(io)
@@ -244,7 +245,7 @@ def _theme_config(raw: bytes) -> bytes:
     return "".join(lines).encode()
 
 
-def _verify_listing(io: WorkerThreadIO, image: Path, *, themed: bool) -> None:
+def _verify_listing(io: ThreadIO, image: Path, *, themed: bool) -> None:
     names = {
         item.removeprefix("./")
         for item in _command(io, ["/usr/bin/lsinitramfs", str(image)]).splitlines()
@@ -310,12 +311,12 @@ def _verification_path() -> Path:
 
 
 def _verification_stamp(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> bytes:
     return ("setup-system-unlock-v1 " + _identity(io) + "\n").encode()
 
 
-def is_current(io: WorkerThreadIO, root: Path | None) -> bool:
+def is_current(io: ThreadIO, root: Path | None) -> bool:
     if prerequisites():
         return False
     kernel = _kernel()
@@ -337,91 +338,57 @@ def is_current(io: WorkerThreadIO, root: Path | None) -> bool:
     return True
 
 
-def apply_unlock(
-    io: WorkerThreadIO,
-    expected: str | None,
-    *,
-    root: Path | None = None,
-    packages: tuple[str, ...] | list[str] = (),
-    install: Callable[[tuple[str, ...]], None] | None = None,
-) -> bool:
+def apply_unlock(io: ThreadIO, expected: str | None, *, root: Path | None = None) -> bool:
     if os.geteuid() != 0 or _identity(io) != expected:
         raise ValueError("Boot state changed or privileged revalidation failed")
-    needed = prerequisites()
-    if (
-        not isinstance(packages, (list, tuple))
-        or tuple(packages) != needed
-        or (needed and install is None)
-    ):
-        raise ValueError("Boot package prerequisites changed; inspect a new plan")
+    if prerequisites():
+        raise ValueError("Inspect the boot package prerequisites before applying")
     _check_password_unlock()
     kernel = _kernel()
     image = BOOT / ("initrd.img-" + kernel)
     grub = BOOT / "grub/grub.cfg"
     config = ETC / "plymouth/plymouthd.conf"
     desired = _desired(root)
-    images = tuple(sorted(BOOT.glob("initrd.img-*"))) if install else (image,)
     stamp = _verification_path()
     if stamp.exists() and not re.fullmatch(
         rb"setup-system-unlock-v1 [a-f0-9]{64}\n", stamp.read_bytes()
     ):
         raise ValueError("Unknown boot verification record")
-    destinations = (*images, grub, *desired, stamp)
-    for path in destinations:
-        protected(path, directory=False)
-        if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
-            raise ValueError("Unsupported boot file type or link count")
+    destinations = (image, grub, *desired, stamp)
+    before = {path: digest(path) for path in destinations}
     for path, data in desired.items():
-        if path != config and path.exists() and path.read_bytes() != data:
-            raise ValueError(f"Managed boot destination conflicts with existing {path}")
+        if path != config and before[path] not in {None, hashlib.sha256(data).hexdigest()}:
+            raise ValueError(f"Existing boot file requires manual review: {path}")
+    if is_current(io, root):
+        return False
+
     _verify_listing(io, image, themed=False)
     protected(STATE)
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     backup_bytes = sum(path.stat().st_size for path in destinations if path.exists())
-    rebuild_bytes = 3 * max(path.stat().st_size for path in images) + MIN_SPACE
+    rebuild_bytes = 3 * image.stat().st_size + MIN_SPACE
     same_device = BOOT.stat().st_dev == STATE.stat().st_dev
     if shutil.disk_usage(STATE).free < backup_bytes + MIN_SPACE or shutil.disk_usage(
         BOOT
     ).free < rebuild_bytes + (backup_bytes if same_device else 0):
-        raise ValueError("Insufficient space for both verified backups and rebuilt boot images")
-    if install is None and is_current(io, root):
-        return False
+        raise ValueError("Insufficient space for boot copies and rebuilt images")
+
     backup_dir = Path(tempfile.mkdtemp(prefix="unlock-", dir=STATE))
-    recovery = BootRecovery(backup_dir, kernel, destinations)
+    backup_files(backup_dir, destinations)
     try:
-        if _identity(io) != expected:
-            raise ValueError("Boot state changed while backing up the reviewed configuration")
-        config_backup = recovery.originals[config]
-        desired[config] = _theme_config(config_backup[0].read_bytes() if config_backup else b"")
-        for path, content in desired.items():
-            if path != config and recovery.before[path] not in {
-                None,
-                hashlib.sha256(content).hexdigest(),
-            }:
-                raise ValueError(f"Managed boot destination changed during preparation: {path}")
-        if install is not None:
-            recovery.checkpoint("installing_prerequisites")
-            install(needed)
-            if prerequisites():
-                raise RuntimeError("Debian boot package installation did not provide its hooks")
-            # Debian package triggers may rebuild existing images and GRUB. Keep their
-            # pre-install backups, and explicitly track each observed post-install result.
-            for path in (*images, grub, config):
-                observed = digest(path)
-                if observed != recovery.before[path]:
-                    if observed is None:
-                        raise RuntimeError("A boot package removed a previously installed file")
-                    recovery.after[path] = observed
-                    recovery.after_modes[path] = stat.S_IMODE(path.lstat().st_mode)
-                    recovery.verify(path)
-            desired[config] = _theme_config(config.read_bytes() if config.exists() else b"")
+        if _identity(io) != expected or any(
+            digest(path) != value for path, value in before.items()
+        ):
+            raise ValueError("Boot files changed after preparation")
         for path, data in desired.items():
-            if path.exists() and path.read_bytes() == data:
-                continue
-            if not path.parent.exists():
-                path.parent.mkdir(mode=0o755)
-            prior = recovery.originals[path]
-            recovery.publish(path, data, prior[1] if prior else 0o644)
+            previous = observe_file(path)
+            if (None if previous is None else previous.digest) != before[path]:
+                raise ValueError(f"Boot file changed before publication: {path}")
+            mode = 0o644 if previous is None else previous.mode
+            preserved = publish_file(path, data, previous, mode=mode, parent_mode=0o755)
+            if preserved is not None:
+                (preserved / "original").unlink()
+                preserved.rmdir()
         with tempfile.TemporaryDirectory(prefix=".setup-system-", dir=BOOT) as directory:
             candidate = Path(directory) / "initrd"
             fresh_grub = Path(directory) / "grub.cfg"
@@ -430,21 +397,23 @@ def apply_unlock(
             _command(io, ["/usr/sbin/grub-mkconfig", "-o", str(fresh_grub)])
             _verify_grub(io, fresh_grub, kernel)
             for path, prepared in ((image, candidate), (grub, fresh_grub)):
-                prior = recovery.originals[path]
-                if prior is None:
-                    raise ValueError("Required boot file disappeared during rebuild")
-                recovery.publish(path, prepared, prior[1])
+                if before[path] is None:
+                    raise ValueError(f"Required boot file was absent: {path}")
+                copy_verified(
+                    prepared, path, stat.S_IMODE(path.stat().st_mode), before=before[path]
+                )
         if not is_current(io, root):
             raise ValueError("Installed boot configuration did not pass readback")
-        recovery.publish(stamp, _verification_stamp(io), 0o644)
-        recovery.checkpoint("needs_reboot")
+        write_system(stamp, _verification_stamp(io), 0o644, parent_mode=0o755)
         return True
-    except BaseException:
-        recovery.restore(packages_attempted=install is not None)
-        raise
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise RuntimeError(
+            "Boot configuration stopped. Inspect the boot files before reboot. "
+            f"Administrator copies are available under {backup_dir}."
+        ) from error
 
 
-def _verify_grub(io: WorkerThreadIO, path: Path, kernel: str) -> None:
+def _verify_grub(io: ThreadIO, path: Path, kernel: str) -> None:
     _command(io, ["/usr/bin/grub-script-check", str(path)])
     grub = path.read_text()
     commands = [

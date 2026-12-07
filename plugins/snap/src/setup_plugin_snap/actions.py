@@ -1,26 +1,31 @@
 """Manage the Debian snapd runtime and selected applications from the approved Store catalog."""
 
+from __future__ import annotations
+
 from importlib.resources import files as package_files
 from pathlib import Path
 
 from setup_system_debian_platform.native import run_native_play
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_snap import daemon
 from setup_plugin_snap import integration_actions as actions
 from setup_plugin_snap.adapters.removal_guard import require_empty
 from setup_plugin_snap.catalog import Selection, catalog
 from setup_plugin_snap.enums import SnapAction, SnapResource
+from setup_system.sdk.plugins import (
+    ActionServices,
+    Inputs,
+    LifecycleAction,
+    Outcome,
+    Plan,
+    PluginContext,
+    Resource,
+    ResourceOwnership,
+    Result,
+    run_sync,
+)
+from setup_system.sdk.processes import ThreadIO
+from setup_system.sdk.settings import PluginSettings
 
 
 class PluginActions(ActionServices):
@@ -71,12 +76,12 @@ class PluginActions(ActionServices):
         query: str,
         settings: PluginSettings,
         context: PluginContext | None = None,
-    ) -> list[str]:
+    ) -> list[str] | None:
         if provider != "applications":
-            return []
+            raise ValueError(f"Unknown Snap choice provider {provider}")
         return [
             k for k, v in catalog().items() if query.casefold() in (k + " " + v.title).casefold()
-        ]
+        ] or None
 
     async def inspect(
         self, settings: PluginSettings, context: PluginContext | None = None
@@ -84,6 +89,8 @@ class PluginActions(ActionServices):
         try:
             async with daemon.connection() as local:
                 items = await daemon.installed(local, all_revisions=True)
+            if items is None:
+                return Result(outcome=Outcome.NO_CHANGES, message="No snaps are installed")
             resources = [
                 Resource(
                     kind=SnapResource.REVISION,
@@ -121,7 +128,7 @@ class PluginActions(ActionServices):
 
 
 def apply_native(
-    io: WorkerThreadIO, action_id: str, settings: PluginSettings, inputs: Inputs, plan: Plan
+    io: ThreadIO, action_id: str, settings: PluginSettings, inputs: Inputs, plan: Plan
 ) -> None:
     if isinstance(inputs, Selection):
         approval = actions.Approval(action=SnapAction(action_id), selection=inputs, plan=plan)

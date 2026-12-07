@@ -8,7 +8,7 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "Git workstation plugin"
 license = "MIT"
-dependencies = ["setup-system-sdk>=4,<5", "pydantic>=2.10,<3", "cryptography>=43", "httpx>=0.27,<1"]
+dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system>=0.7.0.dev0,<1", "pydantic>=2.10,<3", "cryptography>=43", "httpx>=0.27,<1"]
 
 [project.entry-points."setup_system.plugins"]
 git = "setup_plugin_git.definition:definition"
@@ -16,12 +16,3 @@ git = "setup_plugin_git.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_plugin_git"]
-
-[tool.setup-system.manifest]
-name = "Git"
-shortcut_title = "Commit identity and SSH keys"
-author = "serrja"
-source = "https://github.com/serrja/setupSystem"
-capabilities = ["author-identities", "ssh-keys"]
-dependencies = []
-pages = ["Overview", "Settings", "Actions", "Managed resources", "History", "Help"]

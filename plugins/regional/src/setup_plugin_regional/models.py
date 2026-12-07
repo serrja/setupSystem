@@ -1,26 +1,14 @@
-"""Versioned regional and graphical boot observations and recovery evidence."""
+"""Regional settings and their reviewed inputs."""
 
-from pathlib import Path
+from __future__ import annotations
+
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
-from setup_system_sdk.contracts.base import ContractModel
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.constraints import FileMode
+from pydantic import BaseModel, ConfigDict, Field
+
+from setup_system.sdk.plugins import Inputs
 
 RegionalKind = Literal["timezone", "locale", "keyboard"]
-
-
-class RegionalReceipt(ContractModel):
-    schema_version: Literal[1] = 1
-    setting: RegionalKind
-    before: str | None = None
-    after: str
-    status: Literal["running", "partial", "complete"] = "running"
-    backup: Path | None = None
-    mode: FileMode | None = None
-    locale_gen_backup: Path | None = None
-    locale_gen_existed: StrictBool | None = None
 
 
 class Timezone(Inputs):

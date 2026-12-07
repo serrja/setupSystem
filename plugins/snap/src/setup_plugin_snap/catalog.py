@@ -1,12 +1,15 @@
 """Validate the package-owned Snap Store catalog and the user's selection."""
 
+from __future__ import annotations
+
 from functools import cache
 from importlib.resources import files as package_files
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, field_validator
-from setup_system_sdk.contracts.common import Inputs
+
+from setup_system.sdk.plugins import Inputs
 
 SnapName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,39}$")]
 StoreID = Annotated[str, Field(pattern=r"^[0-9A-Za-z]{32}$")]
@@ -45,11 +48,8 @@ def catalog() -> dict[str, Entry]:
     return result
 
 
-CatalogApplication = Annotated[SnapName, Field(json_schema_extra={"enum": sorted(catalog())})]
-
-
 class Selection(Inputs):
-    applications: list[CatalogApplication] = Field(
+    applications: list[SnapName] = Field(
         min_length=1,
         max_length=24,
         title="Catalog applications",

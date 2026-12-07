@@ -1,5 +1,7 @@
 """Start the package-owned native operation after checking its installed path."""
 
+from __future__ import annotations
+
 import importlib.util
 import os
 import sys
@@ -7,10 +9,11 @@ from pathlib import Path
 
 import anyio
 from setup_system_debian_platform.tool import verify_resource
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
+
+from setup_system.sdk.processes import ThreadIO, run_native
 
 
-def entry(io: WorkerThreadIO) -> None:
+def entry(io: ThreadIO) -> None:
     if os.geteuid() != 0:
         raise ValueError("This operation requires native administrative authorization.")
     verify_resource(
@@ -34,4 +37,4 @@ def entry(io: WorkerThreadIO) -> None:
 
 
 if __name__ == "__main__":
-    anyio.run(native_call, entry)
+    anyio.run(run_native, entry)

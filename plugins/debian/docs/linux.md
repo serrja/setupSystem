@@ -8,4 +8,4 @@ System changes require the installed Debian package. After confirmation, the app
 
 Current native actions use `sudo`: the operation prompt asks for the password accepted by sudo for the account running setup-system, normally that account's login password. A sudo policy configured to authenticate as root can instead require the root password. The separate package delivery command supports `--auth su`, which asks for the root password. Ansible creates its controller home inside a private per-operation temporary directory; package-owned roles and collections under `/usr/share/ansible` remain read-only.
 
-Use the result and the affected paths when assessing a failed or interrupted change. A verified file backup can restore a managed configuration. Debian package transactions and boot-loader changes have different recovery procedures. [Debian target](install.md) · [Recovery](../../../docs/recovery.md) · [Architecture](../../../docs/architecture.md)
+Use the result and the affected paths when assessing a failed or interrupted change. Use the native Debian tools to inspect package state. [Debian target](install.md) · [Architecture](../../../docs/architecture.md)

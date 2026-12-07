@@ -1,10 +1,12 @@
 """Settings and observed modes for connected compositor outputs."""
 
+from __future__ import annotations
+
 from typing import Annotated
 
 from pydantic import Field, StrictFloat, StrictInt
-from setup_system_sdk.contracts.base import ContractModel
-from setup_system_sdk.contracts.common import Inputs
+
+from setup_system.sdk.plugins import ContractModel, Inputs
 
 AdvertisedMode = Annotated[
     str, Field(pattern=r"^[1-9][0-9]{1,4}x[1-9][0-9]{1,4}@[0-9]{1,4}(\.[0-9]{1,5})?$")

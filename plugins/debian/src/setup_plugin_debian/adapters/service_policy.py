@@ -9,12 +9,12 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
-from setup_system_sdk.adapters.posix.atomic_rename import move_new
-from setup_system_sdk.operations.files.system_files import (
+from setup_plugin_linux.files.system_files import (
     set_new_directory_mode,
     validate_system_path,
 )
-from setup_system_sdk.operations.files.system_publication import ObservedFile, observe_file
+from setup_plugin_linux.files.system_publication import ObservedFile, observe_file
+from setup_plugin_linux.posix.atomic_rename import move_new
 
 DEFER_POLICY = b"#!/bin/sh\n# setupSystem temporary package-stage policy\nexit 101\n"
 ADMIN_POLICIES = {b"#!/bin/sh\nexit 101\n", b"#!/bin/sh\nexit 101"}

@@ -8,18 +8,10 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "GitHub CLI workstation plugin"
 license = "MIT"
-dependencies = ["setup-system-foot-terminal>=1,<2", "setup-system-sdk>=4,<5", "pydantic>=2.10,<3", "pyyaml>=6,<7", "httpx>=0.27,<1"]
+dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system-foot-terminal>=1,<2", "setup-system>=0.7.0.dev0,<1", "pydantic>=2.10,<3", "pyyaml>=6,<7", "httpx>=0.27,<1"]
 
 [project.entry-points."setup_system.plugins"]
 gh = "setup_plugin_gh.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_plugin_gh"]
-
-[tool.setup-system.manifest]
-name = "GitHub CLI"
-author = "serrja"
-source = "https://github.com/serrja/setupSystem"
-capabilities = ["github-auth"]
-dependencies = []
-pages = ["Overview", "Settings", "Accounts", "Actions", "Managed resources", "History", "Help"]

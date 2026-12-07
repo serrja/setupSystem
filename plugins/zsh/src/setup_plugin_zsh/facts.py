@@ -1,9 +1,12 @@
 """Observed native program identity."""
 
+from __future__ import annotations
+
 from pathlib import Path
 
 from pydantic import StrictBool
-from setup_system_sdk.contracts.base import ContractModel
+
+from setup_system.sdk.plugins import ContractModel
 
 
 class ShellStatus(ContractModel):

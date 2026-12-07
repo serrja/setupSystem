@@ -1,19 +1,25 @@
 """Plan system provider and user systemd service transitions."""
 
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.runtime.bindings import ActionCall, bounded
-from setup_system_sdk.runtime.delegation import delegated_plan
+from __future__ import annotations
+
+from setup_plugin_linux.posix.commands import command
 
 from setup_plugin_docker.adapters.status import submitted
 from setup_plugin_docker.enums import DockerAction, DockerResource, EngineMode
 from setup_plugin_docker.integration_actions import USER_SERVICE_TRANSITIONS
 from setup_plugin_docker.models import Settings
+from setup_system.sdk.plugins import (
+    ActionCall,
+    Inputs,
+    Outcome,
+    Plan,
+    Resource,
+    ResourceOwnership,
+    Result,
+    bounded,
+    run_sync,
+)
+from setup_system.sdk.plugins.delegation import delegated_plan
 
 
 async def system_plan(call: ActionCall[Settings, Inputs]) -> Plan:

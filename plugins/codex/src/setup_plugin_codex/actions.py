@@ -1,18 +1,22 @@
 """Manage official Codex binaries, scoped configuration, and reviewed instructions."""
 
-import os
+from __future__ import annotations
 
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.runtime.bindings import ActionCall
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.services import ActionServices
+import os
 
 from setup_plugin_codex.account import program
 from setup_plugin_codex.models import Settings
+from setup_system.sdk.plugins import (
+    ActionCall,
+    ActionServices,
+    Inputs,
+    Outcome,
+    Plan,
+    PluginContext,
+    Result,
+    run_sync,
+)
+from setup_system.sdk.settings import PluginSettings
 
 from . import client
 
@@ -35,16 +39,16 @@ class PluginActions(ActionServices):
         query: str,
         settings: PluginSettings,
         context: PluginContext | None = None,
-    ) -> list[str]:
-        if (
-            provider not in {"models", "efforts"}
-            or not isinstance(settings, Settings)
-            or not program().is_file()
-        ):
-            return []
+    ) -> list[str] | None:
+        if provider not in {"models", "efforts"}:
+            raise ValueError(f"Unknown Codex choice provider {provider}")
+        if not isinstance(settings, Settings) or not program().is_file():
+            raise ValueError("Install the Codex CLI to query available models")
         values = await client.models(self.io, program())
+        if values is None:
+            return None
         options = list(values) if provider == "models" else values.get(settings.model or "", [])
-        return [o for o in options if query.casefold() in o.casefold()][:64]
+        return [option for option in options if query.casefold() in option.casefold()] or None
 
 
 async def mcp(call: ActionCall[Settings, Inputs]) -> Plan:

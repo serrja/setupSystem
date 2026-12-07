@@ -1,29 +1,22 @@
-"""Assemble a Debian archive from reviewed Python wheels and release descriptors."""
+"""Build the package from the reviewed wheel inventory and offline environment."""
+
+from __future__ import annotations
 
 import gzip
 import hashlib
-import json
-import os
 import re
 import shutil
 import stat
 import subprocess
 import tempfile
-import tomllib
-import zipfile
+from configparser import ConfigParser
 from email.parser import Parser
 from pathlib import Path, PurePosixPath
 from typing import Annotated
+from zipfile import ZipFile
 
 import typer
-from packaging.utils import canonicalize_name, parse_wheel_filename
-from setup_system_sdk.contracts.enums.permissions import AuthorizationMethod
-from setup_system_sdk.contracts.manifests import Manifest
-from setup_system_sdk.contracts.native_execution import (
-    NativeFactProvider,
-    NativeImplementation,
-    TrustedExecution,
-)
+from packaging.utils import parse_wheel_filename
 
 PACKAGE = Path(__file__).resolve().parent
 RESOURCES = PACKAGE.parent / "src/setup_plugin_debian/resources"
@@ -35,206 +28,71 @@ def sha(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def unpack(wheel: Path, destination: Path) -> None:
-    with zipfile.ZipFile(wheel) as archive:
-        for entry in archive.infolist():
-            rel = PurePosixPath(entry.filename)
-            if (
-                rel.is_absolute()
-                or ".." in rel.parts
-                or "\\" in entry.filename
-                or any(n.endswith(".data") for n in rel.parts)
-                or stat.S_ISLNK(entry.external_attr >> 16)
-            ):
-                raise ValueError("Unsupported wheel member")
-            target = destination.joinpath(*rel.parts)
-            if entry.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
+def stage_plugins(runtime: Path, wheels: Path) -> set[str]:
+    catalog = runtime / "plugin_catalog"
+    catalog.mkdir()
+    installed: set[str] = set()
+    for wheel in sorted(wheels.glob("*.whl")):
+        distribution, _, _, _ = parse_wheel_filename(wheel.name)
+        if distribution == "setup-system":
+            continue
+        shutil.copyfile(wheel, catalog / wheel.name)
+        with ZipFile(wheel) as archive:
+            entries = [
+                item for item in archive.namelist() if item.endswith(".dist-info/entry_points.txt")
+            ]
+            if not entries:
                 continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(entry) as content, target.open("xb") as stream:
-                shutil.copyfileobj(content, stream)
-            target.chmod(0o644)
+            (entry,) = entries
+            metadata = ConfigParser(interpolation=None)
+            metadata.read_string(archive.read(entry).decode("utf-8"))
+            if not metadata.has_section("setup_system.plugins"):
+                continue
+            for key, factory in metadata.items("setup_system.plugins"):
+                if not re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", key) or key in installed:
+                    raise ValueError(f"Invalid or duplicate packaged plugin ID {key}")
+                installed.add(key)
+                module = factory.split(".", 1)[0].split(":", 1)[0]
+                if not re.fullmatch(r"[a-z][a-z0-9_]*", module):
+                    raise ValueError(f"Invalid entry-point module for {key}")
+                for item in archive.infolist():
+                    name = PurePosixPath(item.filename)
+                    if name.parts[:2] != (module, "resources") or item.is_dir():
+                        continue
+                    if ".." in name.parts or stat.S_ISLNK(item.external_attr >> 16):
+                        raise ValueError("A package resource has an unsafe wheel member")
+                    target = runtime / "plugins" / key / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.open(item) as source, target.open("xb") as stream:
+                        shutil.copyfileobj(source, stream)
+    return installed
 
 
 def stage(
     base: Path,
-    host: Path,
-    sdk: Path,
-    releases: list[Path],
+    wheels: Path,
     runtime_assets: Path,
     version: str,
     source: str,
 ) -> None:
     runtime = base / RUNTIME
     runtime.mkdir(parents=True)
-    for wheel, expected in ((host, "setup-system"), (sdk, "setup-system-sdk")):
-        wheel_name, _, _, _ = parse_wheel_filename(wheel.name)
-        if wheel_name != expected:
-            raise ValueError(f"Expected wheel for {expected}")
-    if not runtime_assets.is_dir():
-        raise ValueError("Missing reviewed uv runtime closure")
     shutil.copytree(runtime_assets, runtime / "runtime")
-    (runtime / "runtime/source").write_text(source + "\n")
+    (runtime / "runtime/source").write_text(source + "\n", encoding="ascii")
     for arch in ("amd64", "arm64"):
         uv = runtime / "runtime/uv" / arch / "uv"
         if (uv.parent / "uv.sha256").read_text() != f"{sha(uv)}  uv\n":
-            raise ValueError("Bundled uv executable differs from its reviewed digest")
-        available = {sha(wheel) for wheel in (runtime / "runtime/wheelhouse" / arch).glob("*.whl")}
-        for role in ("host", "native"):
-            requirements = runtime / "runtime" / f"{role}-{arch}.txt"
-            if not requirements.is_file() or not requirements.read_text().strip():
-                raise ValueError("Missing locked runtime requirements")
-            for line in requirements.read_text().splitlines():
-                match = re.fullmatch(
-                    r"[a-z0-9][a-z0-9._-]*==[a-zA-Z0-9.+!-]+ --hash=sha256:([a-f0-9]{64})",
-                    line,
-                )
-                if not match:
-                    raise ValueError("Invalid locked runtime requirement")
-                digest = match.group(1)
-                if digest not in available:
-                    raise ValueError("Runtime requirement has no verified wheel")
+            raise ValueError("Bundled uv differs from the verified release")
+        environment = runtime / "runtime" / f"environment-{arch}.txt"
+        expected = {sha(wheel) for wheel in (runtime / "runtime/wheelhouse" / arch).glob("*.whl")}
+        rows = environment.read_text().splitlines()
+        if not rows or {line.partition(" --hash=sha256:")[2] for line in rows} != expected:
+            raise ValueError("The offline requirements and wheel inventory differ")
     shutil.copytree(RESOURCES, runtime, dirs_exist_ok=True)
-    catalog = runtime / "plugin_catalog"
-    catalog.mkdir()
-    installed = set()
-    records: list[tuple[Manifest, TrustedExecution]] = []
-    facts: dict[str, NativeFactProvider] = {}
-    executor_records = base / "etc/setup-system/executors"
-    executor_records.mkdir(parents=True)
-    policy = tomllib.loads((PACKAGE / "executors.toml").read_text())
-    grants = policy["handlers"]
-    catalog_records = runtime / "package_catalogs"
-    catalog_records.mkdir()
-    for release in releases:
-        raw = release.read_bytes()
-        variants = json.loads(raw)["releases"]
-        record = variants[0]
-        if any(
-            v["manifest"] != record["manifest"] or v["wheels"][0] != record["wheels"][0]
-            for v in variants
-        ):
-            raise ValueError("Package variants have different primary wheels")
-        manifest = Manifest.model_validate(record["manifest"])
-        if manifest.id in installed:
-            raise ValueError("Repeated plugin release")
-        installed.add(manifest.id)
-        for descriptor in (w for variant in variants for w in variant["wheels"]):
-            filename = descriptor["name"]
-            if filename != Path(filename).name:
-                raise ValueError("Invalid wheel name")
-            parse_wheel_filename(filename)
-            src = release.parent / filename
-            if sha(src) != descriptor["sha256"]:
-                raise ValueError("Reviewed wheel digest differs")
-            dest = catalog / filename
-            if dest.exists() and sha(src) != sha(dest):
-                raise ValueError("Conflicting release wheels")
-            if not dest.exists():
-                shutil.copyfile(src, dest)
-        primary = catalog / record["wheels"][0]["name"]
-        dist, rel_version, _, _ = parse_wheel_filename(primary.name)
-        if str(rel_version) != manifest.version:
-            raise ValueError("Wheel version differs from manifest")
-        package = manifest.entry_point.split(":")[0].split(".")[0]
-        plugin_root = runtime / "plugins" / manifest.id
-        unpack(primary, plugin_root)
-        packaged = Manifest.model_validate_json(
-            (plugin_root / package / "manifest.json").read_bytes()
-        )
-        if packaged != manifest:
-            raise ValueError("Primary wheel differs from release descriptor")
-        if manifest.id == "debian":
-            if dist != canonicalize_name("setup-system-plugin-debian"):
-                raise ValueError("Unexpected Debian provider distribution")
-            facts = {
-                cap.id: NativeFactProvider(
-                    plugin_id=manifest.id,
-                    version=manifest.version,
-                    release_digest=hashlib.sha256(raw).hexdigest(),
-                    contract_version=cap.version,
-                )
-                for cap in manifest.provides
-                if cap.id in {"system.platform", "system.packages"}
-            }
-        (catalog / (manifest.id + ".json")).write_bytes(raw)
-        resource = plugin_root / package / "resources/apt.json"
-        if resource.is_file():
-            (catalog_records / (manifest.id + ".json")).write_text(
-                json.dumps(
-                    {
-                        "plugin_id": manifest.id,
-                        "version": manifest.version,
-                        "release_digest": hashlib.sha256(raw).hexdigest(),
-                        "relative": resource.relative_to(runtime).as_posix(),
-                        "sha256": sha(resource),
-                    },
-                    sort_keys=True,
-                )
-            )
-        handlers = grants.get(manifest.id, ())
-        if handlers:
-            binding = policy["implementation"][manifest.id]
-            expected = binding["package"]
-            if (
-                dist != canonicalize_name("setup-system-plugin-" + manifest.id)
-                or package != expected
-            ):
-                raise ValueError(
-                    "Native grant requires its reviewed distribution and import package"
-                )
-            if manifest.id != "debian" and not set(handlers) <= {
-                a.id for a in manifest.actions if {"root", "sudo", "su"}.intersection(a.permissions)
-            }:
-                raise ValueError("The release does not declare its reviewed native handlers")
-            launcher = runtime / "libexec/launcher"
-            digest = hashlib.sha256(raw).hexdigest()
-            protected_files = {
-                (Path("/") / p.relative_to(base)): sha(p)
-                for p in sorted((plugin_root / package).rglob("*"))
-                if p.is_file()
-            }
-            runtime_contract = runtime / "runtime"
-            for path in (
-                runtime_contract / "source",
-                *(runtime_contract.glob("*.txt")),
-                *(runtime_contract.glob("uv/*/uv")),
-                *(runtime_contract.glob("uv/*/uv.sha256")),
-            ):
-                protected_files[Path("/") / path.relative_to(base)] = sha(path)
-            trust = TrustedExecution(
-                plugin_id=manifest.id,
-                version=manifest.version,
-                release_digest=digest,
-                manifest_path=Path("/")
-                / (plugin_root / package / "manifest.json").relative_to(base),
-                definition=manifest.entry_point,
-                implementation=NativeImplementation(
-                    entry_point=binding["entry_point"], interface=binding["interface"]
-                )
-                if "entry_point" in binding
-                else None,
-                authorization_method=AuthorizationMethod(binding["authorization_method"]),
-                fact_providers={},
-                allowed_handlers=frozenset(handlers),
-                launcher=Path("/") / launcher.relative_to(base),
-                launcher_sha256=sha(launcher),
-                resources=protected_files,
-            )
-            records.append((manifest, trust))
-    if "debian" not in installed:
-        raise ValueError("Select the reviewed Debian provider release")
-    for manifest, trust in records:
-        required = {
-            action.id: {r.id: facts[r.id] for r in action.requires}
-            for action in manifest.actions
-            if action.id in trust.allowed_handlers
-        }
-        record = trust.model_copy(update={"fact_providers": required})
-        fields = record.model_dump(mode="json")
-        fields["allowed_handlers"] = sorted(record.allowed_handlers)
-        (executor_records / (manifest.id + ".json")).write_text(json.dumps(fields, sort_keys=True))
+    shutil.copyfile(PACKAGE / "executors.toml", runtime / "executors.toml")
+    installed = stage_plugins(runtime, wheels)
+    if not {"linux", "debian"} <= installed:
+        raise ValueError("Native Debian installation requires the Linux and Debian wheels")
     for name, target in [
         ("setup-system.sh", "usr/bin/setup-system"),
         ("setup-system.conf", "usr/lib/tmpfiles.d/setup-system.conf"),
@@ -272,8 +130,6 @@ def stage(
         (control / name).chmod(0o755)
     shutil.copyfile(PACKAGE / "postinst", control / "postinst")
     (control / "postinst").chmod(0o755)
-    shutil.copyfile(PACKAGE / "postrm", control / "postrm")
-    (control / "postrm").chmod(0o755)
     for path in base.rglob("*"):
         if path.is_dir():
             path.chmod(0o755)
@@ -297,38 +153,30 @@ def stage(
 
 
 def main(
-    host_wheel: Annotated[Path, typer.Option("--host-wheel")],
-    sdk_wheel: Annotated[Path, typer.Option("--sdk-wheel")],
-    release: Annotated[list[Path], typer.Option("--release")],
-    runtime_assets: Annotated[Path, typer.Option("--runtime-assets")],
-    output: Annotated[Path, typer.Option("--output")],
-    version: Annotated[str, typer.Option("--version")],
-    source: Annotated[str, typer.Option("--source", help="Reviewed source commit")],
+    wheels: Annotated[Path, typer.Option()],
+    runtime_assets: Annotated[Path, typer.Option()],
+    output: Annotated[Path, typer.Option()],
+    version: Annotated[str, typer.Option()],
+    source: Annotated[str, typer.Option()],
 ) -> None:
-    """Assemble the attested Debian package from verified inputs."""
-    if not re.fullmatch(r"[0-9a-f]{40}", source):
-        raise ValueError("Expected a full source commit SHA")
-    if not re.fullmatch(r"[0-9][0-9A-Za-z.+~:-]*", version):
-        raise ValueError("Invalid Debian version")
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:\.dev[0-9]+)?", version):
+        raise ValueError("Expected a stable or development package version")
+    if not re.fullmatch(r"[a-f0-9]{40}", source):
+        raise ValueError("Expected an exact Git source SHA")
     output.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=output) as temporary:
-        base = Path(temporary) / "root"
-        stage(
-            base,
-            host_wheel,
-            sdk_wheel,
-            release,
-            runtime_assets,
-            version,
-            source,
-        )
-        artifact = Path(temporary) / f"setup-system_{version}_all.deb"
+    with tempfile.TemporaryDirectory() as temporary:
+        base = Path(temporary) / "package"
+        stage(base, wheels, runtime_assets, version, source)
         subprocess.run(
-            ["dpkg-deb", "--root-owner-group", "--build", str(base), str(artifact)], check=True
+            [
+                "dpkg-deb",
+                "--root-owner-group",
+                "--build",
+                str(base),
+                str(output / f"setup-system_{version}_all.deb"),
+            ],
+            check=True,
         )
-        result = output / artifact.name
-        os.link(artifact, result)
-        print(result)
 
 
 if __name__ == "__main__":

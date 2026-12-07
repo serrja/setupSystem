@@ -1,22 +1,23 @@
 """Discover public account names and verify scoped GitHub CLI actions."""
 
+from __future__ import annotations
+
 import os
 import re
 import stat
-from pathlib import Path
 from typing import Annotated
 
 import httpx
 import yaml
 from pydantic import BaseModel, Field
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.operations.files.user_storage import inside_home, private_directory
+from setup_plugin_linux.files.user_storage import inside_home, private_directory
+from setup_plugin_linux.posix.commands import command
 from yaml.events import AliasEvent, CollectionEndEvent, CollectionStartEvent
 from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
+
+from setup_system.sdk.paths import PathService
+from setup_system.sdk.plugins import Inputs, Outcome, Plan, Result
+from setup_system.sdk.processes import ThreadIO
 
 GH = "/usr/bin/gh"
 NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$")
@@ -62,8 +63,9 @@ def unambiguous(node: Node) -> None:
             unambiguous(element)
 
 
-def _local_names(host: str) -> list[str]:
-    config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "gh"
+def _local_names(host: str) -> list[str] | None:
+    """Return None when the parsed account file contains no entry for the host."""
+    config = PathService().current_user().config_dir / "gh"
     with private_directory(inside_home(config), create=False) as folder:
         fd = os.open("hosts.yml", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
         with os.fdopen(fd, "rb") as stream:
@@ -92,11 +94,11 @@ def _local_names(host: str) -> list[str]:
             raise ValueError("Excessive account metadata")
     root = yaml.compose(raw, Loader=yaml.BaseLoader)
     if root is None:
-        return []
+        return None
     unambiguous(root)
     host_node = mapping(root).get(host)
     if host_node is None:
-        return []
+        return None
     fields = mapping(host_node)
     active = fields.get("user")
     users = fields.get("users")
@@ -113,18 +115,20 @@ def _local_names(host: str) -> list[str]:
     return sorted(names)
 
 
-def local_names(host: str) -> list[str]:
+def local_names(host: str) -> list[str] | None:
     """Return only public names. YAML diagnostics may include source lines containing tokens."""
     try:
         return _local_names(host)
     except FileNotFoundError:
-        return []
+        return None
     except (OSError, ValueError, yaml.YAMLError):
         raise ValueError("Cannot safely inspect the local GitHub CLI account inventory") from None
 
 
-def observed_names(io: WorkerThreadIO, host: str) -> list[str] | None:
+def observed_names(io: ThreadIO, host: str) -> list[str] | None:
     names = local_names(host)
+    if names is None:
+        return None
     rc, text = command(io, GH, "auth", "status", "--help", capture=True, accepted=(0, 1, 4))
     if rc:
         return None
@@ -148,13 +152,13 @@ def observed_names(io: WorkerThreadIO, host: str) -> list[str] | None:
 
 
 def selector_supported(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> bool:
     rc, text = command(io, GH, "auth", "logout", "--help", capture=True)
     return rc == 0 and {"--hostname", "--user"} <= set(text.split())
 
 
-def named_account(io: WorkerThreadIO, inputs: Selection) -> bool:
+def named_account(io: ThreadIO, inputs: Selection) -> bool:
     rc, token = command(
         io,
         GH,
@@ -187,7 +191,7 @@ def named_account(io: WorkerThreadIO, inputs: Selection) -> bool:
     return Identity.model_validate_json(content).login.casefold() == inputs.account.casefold()
 
 
-def authenticated(io: WorkerThreadIO, inputs: Selection) -> bool:
+def authenticated(io: ThreadIO, inputs: Selection) -> bool:
     try:
         rc, active = command(
             io,
@@ -209,7 +213,7 @@ def authenticated(io: WorkerThreadIO, inputs: Selection) -> bool:
         return False
 
 
-def online(io: WorkerThreadIO, host: str, names: list[str]) -> bool:
+def online(io: ThreadIO, host: str, names: list[str]) -> bool:
     if names:
         rc, login = command(
             io,
@@ -234,11 +238,13 @@ def online(io: WorkerThreadIO, host: str, names: list[str]) -> bool:
         return False
 
 
-def selected_name(names: list[str], inputs: Selection) -> str | None:
+def selected_name(names: list[str] | None, inputs: Selection) -> str | None:
+    if names is None:
+        return None
     return next((name for name in names if name.casefold() == inputs.account.casefold()), None)
 
 
-def prepare(io: WorkerThreadIO, inputs: Selection, *, logout: bool) -> Plan:
+def prepare(io: ThreadIO, inputs: Selection, *, logout: bool) -> Plan:
     names = observed_names(io, inputs.host)
     if names is None:
         return Plan(
@@ -273,7 +279,7 @@ def prepare(io: WorkerThreadIO, inputs: Selection, *, logout: bool) -> Plan:
     )
 
 
-def verify_logout(io: WorkerThreadIO, inputs: Selection) -> Result:
+def verify_logout(io: ThreadIO, inputs: Selection) -> Result:
     names = observed_names(io, inputs.host)
     if names is None:
         return Result(

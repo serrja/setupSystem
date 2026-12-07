@@ -1,15 +1,12 @@
 """Read platform information through the selected Debian generation."""
 
-from pathlib import Path
+from __future__ import annotations
+
 from typing import ClassVar, Literal
 
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.contracts.common import Inputs, Values
-from setup_system_sdk.contracts.operations import Receipt, Result, StepPlan
-from setup_system_sdk.contracts.providers import CapabilityRequest
-from setup_system_sdk.runtime.context import PluginContext
-
 from setup_plugin_debian.adapters import inspection, platform
+from setup_system.sdk.plugins import Inputs, PluginContext, Result, StepPlan, Values, run_sync
+from setup_system.sdk.system import CapabilityRequest
 
 
 class PlatformRequest(Inputs):
@@ -26,21 +23,16 @@ class PlatformProvider:
         if supported:
             facts["boot"] = await run_sync(platform.current_boot_identity)
             if query.detail == "session":
-                state = await run_sync(inspection.inspect_system, context.io, Path.home())
+                state = await run_sync(inspection.inspect_system, context.io, context.user.home)
                 facts["session"] = state.model_dump(mode="json")
             elif query.detail == "observations":
                 facts["observations"] = list(
-                    await run_sync(inspection.observations, context.io, Path.home())
+                    await run_sync(inspection.observations, context.io, context.user.home)
                 )
         return facts
 
     async def plan(self, request: CapabilityRequest, context: PluginContext) -> StepPlan:
         raise ValueError("Platform facts support inspection only")
 
-    async def execute(self, step: StepPlan, context: PluginContext) -> Receipt:
-        raise ValueError("Platform facts support inspection only")
-
-    async def readback(
-        self, step: StepPlan, receipt: Receipt | None, context: PluginContext
-    ) -> Result:
+    async def readback(self, step: StepPlan, context: PluginContext) -> Result:
         raise ValueError("Platform facts support inspection only")

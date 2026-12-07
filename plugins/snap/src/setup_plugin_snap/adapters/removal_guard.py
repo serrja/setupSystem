@@ -1,5 +1,7 @@
 """Check the native snapd inventory immediately before a reviewed snapd removal."""
 
+from __future__ import annotations
+
 import os
 import stat
 from pathlib import Path
@@ -9,7 +11,8 @@ import anyio
 import httpx
 from pydantic import BaseModel, Field, JsonValue
 from setup_system_debian_platform.tool import verify_resource
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
+
+from setup_system.sdk.processes import ThreadIO, run_native
 
 SOCKET = Path("/run/snapd.socket")
 
@@ -38,7 +41,7 @@ def require_empty() -> None:
                 raise ValueError("Retain snapd while snaps, snapshots or active changes exist.")
 
 
-def entry(io: WorkerThreadIO) -> None:
+def entry(io: ThreadIO) -> None:
     verify_resource(
         io,
         Path("/usr/lib/setup-system/libexec/platform"),
@@ -51,4 +54,4 @@ def entry(io: WorkerThreadIO) -> None:
 
 
 if __name__ == "__main__":
-    anyio.run(native_call, entry)
+    anyio.run(run_native, entry)

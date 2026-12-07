@@ -1,5 +1,7 @@
 """Read snapd's structured state and verify Store-issued revision assertions."""
 
+from __future__ import annotations
+
 import base64
 import re
 import stat
@@ -11,11 +13,11 @@ from typing import Literal
 
 import httpx
 from pydantic import BaseModel, Field
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.enums.operation import CancellationPolicy
 
 from setup_plugin_snap.catalog import Confinement, PublisherValidation
 from setup_plugin_snap.store import Publisher, Revision, SocketAttributes, response_bytes
+from setup_system.sdk.plugins import CancellationPolicy
+from setup_system.sdk.processes import ThreadIO
 
 SOCKET = Path("/run/snapd.socket")
 
@@ -82,7 +84,7 @@ class Snapshots(BaseModel):
     result: list[SnapshotSet] = Field(max_length=4096)
 
 
-async def snapshot_sets(client: httpx.AsyncClient, item: Revision) -> set[int]:
+async def snapshot_sets(client: httpx.AsyncClient, item: Revision) -> set[int] | None:
     reply = Snapshots.model_validate_json(
         await response_bytes(client, "snapshots", {"snaps": item.name})
     )
@@ -93,18 +95,20 @@ async def snapshot_sets(client: httpx.AsyncClient, item: Revision) -> set[int]:
             s.snap == item.name and s.snap_id == item.snap_id and s.revision == str(item.revision)
             for s in group.snapshots
         )
-    }
+    } or None
 
 
-async def installed(client: httpx.AsyncClient, *, all_revisions: bool = False) -> list[Native]:
+async def installed(
+    client: httpx.AsyncClient, *, all_revisions: bool = False
+) -> list[Native] | None:
     query = {"select": "all"} if all_revisions else {}
-    return Local.model_validate_json(await response_bytes(client, "snaps", query)).result
+    return Local.model_validate_json(await response_bytes(client, "snaps", query)).result or None
 
 
 async def checked_tool(
-    io: WorkerThreadIO, *args: str, timeout: int = 20, transaction: bool = False
+    io: ThreadIO, *args: str, timeout: int = 20, transaction: bool = False
 ) -> str:
-    result = await io.processes.command(
+    result = await io.run(
         ["/usr/bin/snap", *args],
         stdin=subprocess.DEVNULL,
         cwd="/",
@@ -115,10 +119,10 @@ async def checked_tool(
         else CancellationPolicy.TERMINATE,
         max_output_bytes=65536,
     )
-    return result.stdout
+    return result.stdout.decode(errors="replace")
 
 
-async def content(client: httpx.AsyncClient, name: str) -> set[str]:
+async def content(client: httpx.AsyncClient, name: str) -> set[str] | None:
     reply = Interfaces.model_validate_json(
         await response_bytes(
             client, "connections", {"select": "all", "interface": "content", "snap": name}
@@ -128,11 +132,11 @@ async def content(client: httpx.AsyncClient, name: str) -> set[str]:
         slot.attrs.content
         for slot in reply.result.slots
         if slot.snap == name and slot.interface == "content" and slot.attrs.content
-    }
+    } or None
 
 
 async def actual(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     item: Native,
     publisher_id: str | None = None,
     publisher_validation: PublisherValidation = "verified",
@@ -167,10 +171,13 @@ async def actual(
     )
 
 
-async def preserve_data(io: WorkerThreadIO, client: httpx.AsyncClient, item: Revision) -> None:
+async def preserve_data(io: ThreadIO, client: httpx.AsyncClient, item: Revision) -> None:
     previous = await snapshot_sets(client, item)
     await checked_tool(io, "save", item.name, transaction=True)
-    new = (await snapshot_sets(client, item)) - previous
+    current = await snapshot_sets(client, item)
+    if current is None:
+        raise ValueError("The completed snap save returned no snapshots")
+    new = current if previous is None else current - previous
     if len(new) != 1:
         raise ValueError("The data snapshot could not be identified")
     await checked_tool(io, "check-snapshot", str(new.pop()), item.name, timeout=600)

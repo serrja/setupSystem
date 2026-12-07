@@ -13,22 +13,18 @@ requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.10,<3",
     "pydantic-settings>=2.8.1,<3",
-    "textual>=2.1,<7",
+    "textual>=6.12,<7",
     "tomlkit>=0.13,<1",
     "platformdirs>=4,<5",
-    "setup-system-sdk>=4.1.1,<5",
     "anyio>=4.8,<5",
     "tenacity>=9,<10",
     "packaging>=24,<27",
     "pyyaml>=6,<7",
     "jinja2>=3.1,<4",
-    "aiofiles>=24,<26",
-    "aiosqlite>=0.20,<1",
-    "sqlalchemy[asyncio]>=2.0.40,<2.1",
-    "alembic>=1.13.2,<2",
     "keyring>=25,<27",
     "typer>=0.15.2,<1",
     "httpx>=0.27,<1",
+    "filelock>=3.20,<4",
 ]
 
 [project.scripts]
@@ -36,6 +32,9 @@ setup-system = "setup_system.__main__:main"
 
 [dependency-groups]
 dev = [
+    "pre-commit>=4.5,<5",
+    "pip>=26,<27",
+    "types-pexpect>=4.9",
     "packaging>=25,<27",
     "hatchling>=1.27,<2",
     "mypy>=2.3,<3",
@@ -46,16 +45,16 @@ dev = [
     "shellcheck-py>=0.11.0.1",
     "pytest-subprocess>=1.5,<2",
     "pytest-xdist>=3.6,<4",
-    "types-aiofiles>=25.1.0.20261107",
 ]
 
 [tool.uv.workspace]
-members = ["sdk", "plugins/*", "plugins/greeter/theme", "plugins/python/toolchain", "plugins/debian/support", "plugins/foot/terminal"]
+members = [ "plugins/*", "plugins/greeter/theme", "plugins/python/toolchain", "plugins/debian/support", "plugins/foot/terminal"]
 
 [tool.uv.sources]
 setup-system-debian-platform = { workspace = true }
 setup-system-foot-terminal = { workspace = true }
-setup-system-sdk = { workspace = true }
+setup-system = { workspace = true }
+setup-system-plugin-linux = { workspace = true }
 setup-system-desktop-theme = { workspace = true }
 setup-system-toolchain = { workspace = true }
 
@@ -63,15 +62,11 @@ setup-system-toolchain = { workspace = true }
 exclude = [".aws", ".aws/**", ".serena", ".serena/**", ".agents", ".agents/**", ".codex", ".codex/**", ".local", ".local/**", "backups", "backups/**", ".env", ".env.*", "/core.[0-9]*", "/.coverage", "/.coverage.*", ".vscode", ".vscode/**"]
 
 [tool.hatch.build.targets.sdist]
-include = ["/src/setup_system", "/sdk/src/setup_system_sdk/adapters/redaction.py", "/migrations", "/alembic.ini", "/README.md", "/LICENSE.md", "/THIRD_PARTY_NOTICES.md"]
+include = ["/setup_system", "/README.md", "/LICENSE.md", "/THIRD_PARTY_NOTICES.md"]
 exclude = ["**/__pycache__", "**/*.pyc", "**/*.pyo"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/setup_system"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"migrations" = "setup_system/_migrations"
-"sdk/src/setup_system_sdk/adapters/redaction.py" = "setup_system/_startup_redaction.py"
+packages = ["setup_system"]
 
 [tool.uv]
 # Pin the isolated build backend and its full dependency closure to uv.lock versions.
@@ -88,10 +83,6 @@ build-constraint-dependencies = [
 target-version = "py312"
 line-length = 100
 
-[tool.ruff.format]
-# This snapshot retains its canonical owner's 88-column formatting; Make checks it separately.
-exclude = ["docker/release.py", "docker/python_release.py"]
-
 [tool.ruff.lint]
 select = ["B", "E", "F", "I", "N", "RUF", "UP", "TID252"]
 
@@ -100,9 +91,33 @@ ban-relative-imports = "parents"
 [tool.mypy]
 python_version = "3.12"
 strict = true
-mypy_path = ["src", "sdk/src"]
 explicit_package_bases = true
-files = ["src", "sdk/src", "migrations", "conftest.py"]
+mypy_path = [
+    "plugins/chatgpt/src",
+    "plugins/cleanup/src",
+    "plugins/codex/src",
+    "plugins/debian/src",
+    "plugins/debian/support/src",
+    "plugins/docker/src",
+    "plugins/foot/src",
+    "plugins/foot/terminal/src",
+    "plugins/gh/src",
+    "plugins/git/src",
+    "plugins/greeter/src",
+    "plugins/greeter/theme/src",
+    "plugins/happ/src",
+    "plugins/hyprland/src",
+    "plugins/hyprlock/src",
+    "plugins/linux/src",
+    "plugins/plymouth/src",
+    "plugins/python/src",
+    "plugins/python/toolchain/src",
+    "plugins/regional/src",
+    "plugins/snap/src",
+    "plugins/waybar/src",
+    "plugins/zsh/src"
+]
+files = ["setup_system", "plugins", "tests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

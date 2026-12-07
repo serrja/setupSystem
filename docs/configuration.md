@@ -1,13 +1,17 @@
-# ⚙️ Settings
+# Configuration
 
-Host timing, completion limits and SQLite settings belong to `setup_system.configuration.settings.Settings`. The process reads installed defaults and accepts named environment overrides. [Host settings](settings_map.md)
+The host resolves its current user's platform directories once at startup. Set absolute app roots with `SETUP_SYSTEM_CONFIG_DIR`, `SETUP_SYSTEM_DATA_DIR` and `SETUP_SYSTEM_CACHE_DIR`. The app stores a plugin's settings under `plugins/<id>/settings.toml` in the config directory. The managed Python environment lives under `python` in the data directory.
 
-Each extension declares its own Pydantic settings and action inputs. The worker resolves defaults, saved values, declared environment overrides and the values confirmed for this operation. A plugin declares eligible environment fields under its `SETUP_PLUGIN_<ID>_` namespace. Secret fields reference entries in Secret Service.
+Plugin settings combine explicit overrides, process environment, the dotenv file selected by `SETUP_SYSTEM_PLUGIN_DOTENV`, saved TOML and model defaults, in that order. Textual identifies fields supplied by environment sources. Save updates the stored values and Reset settings explicitly replaces the saved document with defaults. Invalid saved settings block actions and stay available for correction. The UI displays validation diagnostics.
 
-The current settings for an extension live at `$XDG_CONFIG_HOME/setup-system/v10/plugins/<id>.toml`. Saving checks the revision of the file you opened and retains the displaced revision. If another editor saved changes, reopen the settings and review them before saving. Git identities, Docker contexts and Happ subscriptions belong to their respective programs.
+```dotenv
+SETUP_SYSTEM_LOG_LEVEL=INFO
+SETUP_SYSTEM_PLUGIN_GIT_NAME=Work Git
+SETUP_SYSTEM_PLUGIN_GIT_ENABLED=true
+SETUP_SYSTEM_PLUGIN_GIT_TIMEOUT_SECONDS=30
+SETUP_SYSTEM_PLUGIN_DEBIAN_NAME=Debian
+```
 
-Changing an input or selecting another action requires a new Preview. The snapshot binds the current release, settings revision, inputs, resource observations and intended action. [Using the configurator](textual_workflow.md)
+The prefix uses the stable entry-point ID, uppercased with hyphens replaced by underscores. Nested keys use `__`. `NAME` changes the label. Choose providers with `SETUP_SYSTEM_PROVIDERS`, a JSON object mapping capability IDs to installed plugin IDs. Use native dialogs for credentials and secret references.
 
-Set `SETUP_SYSTEM_CATALOGS` to a JSON array of absolute directories to display offline release descriptors in the catalog. Each descriptor identifies its primary wheel and complete dependency closure. Activation requires the independently approved release digest.
-
-Choose a named settings profile with `SETUP_SYSTEM_PROFILE`. The default profile retains the existing document location. Run `setup-system migrate` to import profile documents from a historical directory. Review the retained backup path before opening the migrated profile.
+See [the workflow](textual_workflow.md) for choosing, downloading and connecting extensions.

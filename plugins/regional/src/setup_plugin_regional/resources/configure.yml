@@ -11,5 +11,5 @@
       ansible.builtin.raw: >-
         /usr/bin/printf %s {{ setup_system_payload }} |
         /usr/bin/base64 --decode |
-        /var/lib/setup-system/active/native/bin/python -I -B /usr/lib/setup-system/plugins/regional/setup_plugin_regional/adapters/entrypoint.py
+        /var/lib/setup-system/python/bin/python -I -B -m setup_plugin_regional.adapters.entrypoint
       changed_when: true

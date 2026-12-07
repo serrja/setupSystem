@@ -8,18 +8,10 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "Remove reviewed Debian packages safely"
 license = "MIT"
-dependencies = ["setup-system-sdk>=4,<5"]
+dependencies = ["setup-system>=0.7.0.dev0,<1"]
 
 [project.entry-points."setup_system.plugins"]
 cleanup = "setup_plugin_cleanup.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_plugin_cleanup"]
-
-[tool.setup-system.manifest]
-name = "Cleanup"
-author = "serrja"
-source = "https://github.com/serrja/setupSystem"
-capabilities = ["apt-removal"]
-dependencies = []
-pages = []

@@ -1,5 +1,7 @@
 """Read validated colors from the installed shared palette."""
 
+from __future__ import annotations
+
 import tomllib
 from importlib.resources import files
 from pathlib import Path

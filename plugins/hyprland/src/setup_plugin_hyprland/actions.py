@@ -6,22 +6,25 @@ import sys
 from importlib.resources import files as package_files
 from pathlib import Path
 
+from setup_plugin_linux.files.directories import user_directories
 from setup_system_debian_platform import xkb
 from setup_system_desktop_theme.rendering import desktop_context, render_desktop
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.operations.files.directories import user_directories
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_hyprland.enums import PluginAction, ResourceKind
 from setup_plugin_hyprland.models import Display
 from setup_plugin_hyprland.settings import Settings
+from setup_system.sdk.plugins import (
+    ActionServices,
+    Inputs,
+    Outcome,
+    Plan,
+    PluginContext,
+    Resource,
+    ResourceOwnership,
+    Result,
+    run_sync,
+)
+from setup_system.sdk.settings import PluginSettings
 
 from .displays import discover_outputs, validate_layouts
 from .models import MonitorLayout
@@ -141,7 +144,7 @@ class PluginActions(ActionServices):
             return Result(outcome=Outcome.NO_CHANGES, message=plan.summary)
         row = plan.resource(ResourceKind.DISPLAY)
         facts = await run_sync(discover_outputs, self.io)
-        restored = any(
+        restored = facts is not None and any(
             output.current.output == row.identity and output.current.model_dump_json() == row.after
             for output in facts
         )
@@ -157,16 +160,20 @@ class PluginActions(ActionServices):
         query: str,
         settings: PluginSettings,
         context: PluginContext | None = None,
-    ) -> list[str]:
+    ) -> list[str] | None:
         if provider == "keyboard":
             names = await run_sync(xkb.keyboard_layouts)
-            return [name for name in names if query.casefold() in name][:128]
+            if names is None:
+                return None
+            return [name for name in names if query.casefold() in name.casefold()] or None
         if provider not in ("outputs", "modes"):
-            return []
+            raise ValueError(f"Unknown Hyprland choice provider {provider}")
         outputs = await run_sync(discover_outputs, self.io)
+        if outputs is None:
+            return None
         options = (
             {x.current.output for x in outputs}
             if provider == "outputs"
             else {mode for x in outputs for mode in x.modes}
         )
-        return sorted(x for x in options if query.casefold() in x.casefold())[:128]
+        return sorted(x for x in options if query.casefold() in x.casefold()) or None

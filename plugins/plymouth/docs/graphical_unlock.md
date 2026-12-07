@@ -12,7 +12,7 @@ The executor stages a new image for the **running kernel**, lists its contents t
 
 ## ⚙️ Recovery
 
-Root-owned directories under `/var/lib/setup-system/boot/unlock-*/` hold numbered backups and an `operation.json` with the original paths, modes and SHA-256 hashes. After a build failure, recovery checks the current bytes and permissions against the recorded installation before restoring the verified backup. An intervening administrator edit causes a conflict. Debian may retain package changes if installation started. After power loss, select an alternate kernel or a rescue environment, mount the target filesystems and compare the journal and backups to the current files. Keep the backups and recorded staging paths until both normal and recovery entries have booted. [System recovery](../../../docs/recovery.md)
+Root-owned directories under `/var/lib/setup-system/boot/` hold administrator-readable copies grouped by their original filesystem paths. If rebuilding fails, inspect the files and their copies before rebooting. Package maintenance scripts may already have changed the system. Keep verified boot copies until both unlock paths are tested.
 
 ## ⚠️ Disposable target acceptance
 

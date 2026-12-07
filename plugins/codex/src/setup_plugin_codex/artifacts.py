@@ -1,37 +1,44 @@
 """Manage official Codex binaries, scoped configuration, and reviewed instructions."""
 
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import FileResourceKind, ResourceEffect
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.operations.files.cleanup import owned_file_removal, remove_owned_file
-from setup_system_sdk.operations.files.file_publication import observe
-from setup_system_sdk.runtime.bindings import ActionCall, bounded
+from __future__ import annotations
+
+from setup_plugin_linux.files.cleanup import file_removal, remove_file
+from setup_plugin_linux.files.file_publication import observe
 
 from setup_plugin_codex.models import Settings
+from setup_system.sdk.plugins import (
+    ActionCall,
+    FileResourceKind,
+    Inputs,
+    Outcome,
+    Plan,
+    ResourceEffect,
+    Result,
+    bounded,
+    run_sync,
+)
 
 from . import release
 
 
 @bounded
 def install_plan(call: ActionCall[Settings, Inputs]) -> Plan:
-    return release.plan(call.holdings, call.action_id, release.resolve(call.io))
+    return release.plan(call.action_id, release.resolve(call.io))
 
 
 @bounded
 def install(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:
-    return release.install(call.io, call.holdings, call.action_id, plan)
+    return release.install(call.io, call.action_id, plan)
 
 
 @bounded
 def removal_plan(call: ActionCall[Settings, Inputs]) -> Plan:
-    return owned_file_removal(call.holdings, release.binary())
+    return file_removal(release.binary())
 
 
 @bounded
 def remove(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:
-    return remove_owned_file(call.holdings, release.binary(), plan)
+    return remove_file(release.binary(), plan)
 
 
 async def verify(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:

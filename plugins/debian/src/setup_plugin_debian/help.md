@@ -1,5 +1,5 @@
-# 🧩 Debian integration
+# Debian
 
-The package provider inspects the installed distribution, architecture and protected application catalogs before planning a transaction. Review the closure and confirm the plan in the application. Package changes require the matching installed native launcher.
+The Debian extension reports supported platform facts and supplies APT package and cleanup capabilities. The Debian package installs the Linux provider and protected system-action helper.
 
-The `operation.recovery/2` capability checks the exact approved package step against its SDK 4 receipt and current installed package versions. Historical operations use the separate pinned-host repair command.
+APT actions run from a reviewed package selection. Inspect the result and current package state after a failed transaction. The current action screen displays the received diagnostic output.

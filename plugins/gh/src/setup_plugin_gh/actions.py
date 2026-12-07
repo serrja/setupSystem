@@ -1,23 +1,29 @@
 """Manage the GitHub CLI and explicitly selected account operations."""
 
+from __future__ import annotations
+
 from importlib.resources import files as package_files
 from pathlib import Path
 
 from pydantic import Field
+from setup_plugin_linux.posix.commands import command
 from setup_system_foot_terminal import user_terminal
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.runtime.bindings import ActionCall, bounded
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_gh import accounts
 from setup_plugin_gh.enums import LoginState
 from setup_plugin_gh.models import Settings
+from setup_system.sdk.plugins import (
+    ActionCall,
+    ActionServices,
+    Outcome,
+    Plan,
+    PluginContext,
+    Result,
+    bounded,
+    run_sync,
+)
+from setup_system.sdk.processes import ThreadIO
+from setup_system.sdk.settings import PluginSettings
 
 GH = Path("/usr/bin/gh")
 
@@ -42,7 +48,7 @@ class SignIn(accounts.Selection):
 
 
 def unlocked_store(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> bool:
     try:
         rc, locked = command(
@@ -70,7 +76,7 @@ STORE_REVIEW = "Account verified. Run gh auth status to check its displayed cred
 
 
 def observed_login(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     inputs: accounts.Selection,
 ) -> LoginState:
     rc, help_text = command(
@@ -114,7 +120,7 @@ def observed_login(
     return LoginState.VERIFIED if secure == "true" else LoginState.REVIEW_STORAGE
 
 
-def sign_in(io: WorkerThreadIO, inputs: accounts.Selection) -> Result:
+def sign_in(io: ThreadIO, inputs: accounts.Selection) -> Result:
     rc = user_terminal.run_native(
         io, [str(GH), "auth", "login", "--web", "--skip-ssh-key", "--hostname", inputs.host]
     )
@@ -132,7 +138,7 @@ def sign_in(io: WorkerThreadIO, inputs: accounts.Selection) -> Result:
     )
 
 
-def sign_out(io: WorkerThreadIO, inputs: accounts.Selection) -> Result:
+def sign_out(io: ThreadIO, inputs: accounts.Selection) -> Result:
     selected = accounts.selected_name(accounts.local_names(inputs.host), inputs)
     if not selected or not accounts.selector_supported(io):
         return Result(outcome=Outcome.BLOCKED, message="The selected account or CLI changed")
@@ -153,18 +159,20 @@ class PluginActions(ActionServices):
         query: str,
         settings: PluginSettings,
         context: PluginContext | None = None,
-    ) -> list[str]:
+    ) -> list[str] | None:
         if not isinstance(settings, Settings):
-            return []
+            raise ValueError("Invalid GitHub CLI settings")
         hosts = sorted({"github.com", settings.enterprise_host} - {""})
         if provider == "hosts":
-            return [host for host in hosts if query.casefold() in host]
+            return [host for host in hosts if query.casefold() in host.casefold()] or None
         if provider != "accounts":
-            return []
+            raise ValueError(f"Unknown account choice provider {provider}")
         names: set[str] = set()
         for host in hosts:
-            names.update(await run_sync(accounts.local_names, host))
-        return [name for name in sorted(names) if query.casefold() in name.casefold()][:128]
+            rows = await run_sync(accounts.local_names, host)
+            if rows is not None:
+                names.update(rows)
+        return [name for name in sorted(names) if query.casefold() in name.casefold()] or None
 
 
 def account_guard(settings: Settings, inputs: accounts.Selection) -> Plan | None:

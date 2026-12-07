@@ -5,14 +5,13 @@ from __future__ import annotations
 from importlib.resources import files as package_files
 from pathlib import Path
 
+from setup_plugin_linux.files.directories import user_directories
 from setup_system_desktop_theme.palette import desktop_style
 from setup_system_desktop_theme.rendering import desktop_context, render_desktop
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.operations.files.directories import user_directories
-from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_foot.models import Settings
+from setup_system.sdk.plugins import ActionServices, Inputs
+from setup_system.sdk.settings import PluginSettings
 
 FOLDER = Path(str(package_files("setup_plugin_foot").joinpath("resources")))
 

@@ -1,27 +1,26 @@
 """Bind a normal-user Docker CLI launcher to a verified local Engine and context."""
 
+from __future__ import annotations
+
 import hashlib
 import os
 import pwd
 import re
 import stat
-from dataclasses import dataclass
 from importlib.resources import files as package_files
 from pathlib import Path
 
 from pydantic import Field, TypeAdapter
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.operations.files.publication import FilePublication
-from setup_system_sdk.runtime.context import PluginContext
+from setup_plugin_linux.files.publication import FilePublication
+from setup_plugin_linux.files.user_storage import capture_receipt, inside_home
+from setup_plugin_linux.posix.commands import command
 
 from setup_plugin_docker.enums import DockerAction, EngineMode
 from setup_plugin_docker.models import Settings
+from setup_system.sdk.paths import PathService
+from setup_system.sdk.plugins import Inputs, Outcome, Plan, PluginContext, Result, run_sync
+from setup_system.sdk.processes import ThreadIO
+from setup_system.sdk.settings import PluginSettings
 
 LAUNCHER_SOURCE = (
     Path(str(package_files("setup_plugin_docker").joinpath("resources"))) / "selected_daemon.sh"
@@ -60,27 +59,22 @@ def socket_path(settings: Settings) -> Path:
     )
 
 
-def contexts(io: WorkerThreadIO, settings: Settings, query: str) -> list[str]:
-    try:
-        rc, output = command(
-            io, DOCKER, "context", "ls", "--format", "{{.Name}}\t{{.DockerEndpoint}}", capture=True
-        )
-    except OSError:
-        return []
-    accepted = {endpoint(settings), f"unix://{socket_path(settings)}"}
-    return (
-        []
-        if rc
-        else [
-            name
-            for line in output.splitlines()
-            for name, _, host in [line.partition("\t")]
-            if host in accepted and re.fullmatch(CONTEXT_NAME, name) and query.casefold() in name
-        ][:128]
+def contexts(io: ThreadIO, settings: Settings, query: str) -> list[str] | None:
+    _, output = command(
+        io, DOCKER, "context", "ls", "--format", "{{.Name}}\t{{.DockerEndpoint}}", capture=True
     )
+    accepted = {endpoint(settings), f"unix://{socket_path(settings)}"}
+    return [
+        name
+        for line in output.splitlines()
+        for name, _, host in [line.partition("\t")]
+        if host in accepted
+        and re.fullmatch(CONTEXT_NAME, name)
+        and query.casefold() in name.casefold()
+    ] or None
 
 
-def bootstrap(io: WorkerThreadIO, settings: Settings) -> Plan:
+def bootstrap(io: ThreadIO, settings: Settings) -> Plan:
     if settings.mode is EngineMode.ROOTFUL:
         return Plan(
             outcome=Outcome.NEEDS_USER_ACTION,
@@ -122,30 +116,32 @@ class Selection(Inputs):
     engine: str
 
 
-@dataclass(frozen=True)
 class Launcher:
-    context: PluginContext | None
-    selection: Selection
+    def __init__(self, context: PluginContext | None, selection: Selection) -> None:
+        self.context = context
+        self.selection = selection
 
     @property
     def publication(self) -> FilePublication:
-        holdings = self.context.holdings if self.context else ()
-        return FilePublication(self.files, self.mode, True, holdings)
+        return FilePublication(self.files, self.mode, False)
 
     def mode(self, path: Path) -> int:
         return 0o700 if path.name == "setup-system-docker" else 0o600
 
     def files(self, action_id: str, settings: PluginSettings, inputs: Inputs) -> dict[Path, bytes]:
-        config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-        return {
-            config
-            / "setup-system/docker/selected-daemon.json": self.selection.model_dump_json().encode(),
-            Path.home() / ".local/bin/setup-system-docker": LAUNCHER_SOURCE.read_bytes(),
-        }
+        user = PathService().current_user() if self.context is None else self.context.user
+        selection = inside_home(user.config_dir / "setup-system/docker/selected-daemon.json")
+        launcher = inside_home(user.home / ".local/bin/setup-system-docker")
+        script = LAUNCHER_SOURCE.read_bytes()
+        if launcher.exists() and capture_receipt(launcher).data != script:
+            raise ValueError(f"Existing launcher requires manual review: {launcher}")
+        if selection.exists():
+            Selection.model_validate_json(capture_receipt(selection).data)
+        return {selection: self.selection.model_dump_json().encode(), launcher: script}
 
 
 def inspect(
-    io: WorkerThreadIO, scope: PluginContext | None, settings: Settings, selection: DaemonMode
+    io: ThreadIO, scope: PluginContext | None, settings: Settings, selection: DaemonMode
 ) -> Launcher | Plan:
     context = selection.context or (
         "default" if settings.mode is EngineMode.ROOTFUL else "rootless"
@@ -236,7 +232,7 @@ def inspect(
 
 
 def prepare(
-    io: WorkerThreadIO, scope: PluginContext | None, settings: Settings, selection: DaemonMode
+    io: ThreadIO, scope: PluginContext | None, settings: Settings, selection: DaemonMode
 ) -> Plan:
     found = inspect(io, scope, settings, selection)
     if isinstance(found, Plan):
@@ -259,7 +255,7 @@ def prepare(
 
 
 def mutate(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     scope: PluginContext | None,
     settings: Settings,
     selection: DaemonMode,
@@ -272,7 +268,7 @@ def mutate(
 
 
 async def verify(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     scope: PluginContext | None,
     settings: Settings,
     selection: DaemonMode,

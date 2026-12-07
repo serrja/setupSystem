@@ -1,24 +1,34 @@
 """Compose the installed handlers and their public action contracts."""
 
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.enums.operation import ActionMode
-from setup_system_sdk.contracts.enums.permissions import Permission
-from setup_system_sdk.contracts.manifests import Action, Requirement
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.registry import ActionDefinition, PluginDefinition
+from __future__ import annotations
 
 from setup_plugin_regional.actions import PluginActions
 from setup_plugin_regional.enums import PluginAction
 from setup_plugin_regional.models import Keyboard, Locale, Timezone
+from setup_system.sdk.access import Permission
+from setup_system.sdk.plugins import (
+    Action,
+    ActionDefinition,
+    ActionMode,
+    Inputs,
+    LifecycleAction,
+    PluginContext,
+    PluginDefinition,
+    Requirement,
+)
+from setup_system.sdk.settings import PluginSettings
+
+
+class Settings(PluginSettings):
+    """Settings for this extension."""
 
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
-    """Bind action services to this worker request."""
+    """Bind action services to the current extension context."""
     services = PluginActions(context)
     return PluginDefinition(
-        settings_model=PluginSettings,
+        name="Regional settings",
+        settings_model=Settings,
         services=services,
         actions=(
             ActionDefinition(
@@ -27,11 +37,10 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Update regional tools",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     target="update",
                     permissions=[Permission.ROOT],
                     description="Use the signed Debian locale and console keyboard packages.",
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
                 Inputs,
@@ -44,11 +53,10 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Install regional tools",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     target="install",
                     permissions=[Permission.ROOT],
                     description="Use the signed Debian locale and console keyboard packages.",
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
                 Inputs,
@@ -61,10 +69,9 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Set timezone",
                     mode=ActionMode.MUTATION,
                     step_key="timezone",
-                    contract_version="2",
                     target="timezone",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.platform", version=">=1,<2"),),
+                    requires=(Requirement(id="system.platform"),),
                 ),
                 Timezone,
                 services.plan,
@@ -76,10 +83,9 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Set locale",
                     mode=ActionMode.MUTATION,
                     step_key="locale",
-                    contract_version="2",
                     target="locale",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.platform", version=">=1,<2"),),
+                    requires=(Requirement(id="system.platform"),),
                 ),
                 Locale,
                 services.plan,
@@ -91,10 +97,9 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Set keyboard",
                     mode=ActionMode.MUTATION,
                     step_key="keyboard",
-                    contract_version="2",
                     target="keyboard",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.platform", version=">=1,<2"),),
+                    requires=(Requirement(id="system.platform"),),
                 ),
                 Keyboard,
                 services.plan,

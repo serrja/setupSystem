@@ -1,0 +1,13 @@
+#toolbar { height: auto; }
+#toolbar Select { width: 1fr; min-width: 10; }
+#toolbar Button { min-width: 10; }
+#extension { height: 1fr; }
+PluginPage { padding: 1 2; }
+#settings-form, #input-form, .form-buttons { height: auto; }
+#status { height: auto; background: $surface; padding: 0 1; }
+#errors { height: 1fr; min-height: 7; border: solid $error; }
+ModalScreen { align: center middle; background: $background 80%; }
+.dialog { width: 94%; max-width: 75; height: auto; max-height: 90%; padding: 1 2; border: solid $accent; background: $surface; }
+.review-text { height: auto; max-height: 65%; }
+.dialog Button { margin-top: 1; }
+Button:focus, Select:focus, Input:focus { border: tall $accent; }

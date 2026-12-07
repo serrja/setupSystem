@@ -10,20 +10,25 @@ import httpx
 import yaml
 from setup_system_debian_platform.native import TOOL, current_target
 from setup_system_debian_platform.tool import query
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.common import Inputs, Values
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceEffect, ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.providers import CapabilityRequest
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.runtime.context import PluginContext
 
 from setup_plugin_snap import daemon
 from setup_plugin_snap.catalog import CatalogIdentity, Selection, catalog
 from setup_plugin_snap.enums import SnapAction, SnapResource
 from setup_plugin_snap.store import Revision, StoreSpec, latest
+from setup_system.sdk.plugins import (
+    Inputs,
+    Outcome,
+    Plan,
+    PluginContext,
+    Resource,
+    ResourceEffect,
+    ResourceOwnership,
+    Result,
+    Values,
+    run_sync,
+)
+from setup_system.sdk.processes import ThreadIO
+from setup_system.sdk.system import CapabilityRequest
 
 SYSTEM_SNAP = "snapd"
 SYSTEM_IDENTITY: CatalogIdentity = (
@@ -74,7 +79,7 @@ def expected_identity(name: str) -> CatalogIdentity | None:
     return SYSTEM_IDENTITY if name == SYSTEM_SNAP else None
 
 
-async def observation(io: WorkerThreadIO, item: daemon.Native) -> Revision:
+async def observation(io: ThreadIO, item: daemon.Native) -> Revision:
     identity = expected_identity(item.name)
     if identity and item.id != identity[0]:
         raise ValueError("The installed application has a different Store identity")
@@ -87,8 +92,11 @@ async def observation(io: WorkerThreadIO, item: daemon.Native) -> Revision:
     )
 
 
-async def inventory(local: httpx.AsyncClient) -> tuple[dict[str, daemon.Native], set[str]]:
+async def inventory(local: httpx.AsyncClient) -> tuple[dict[str, daemon.Native], set[str]] | None:
+    """Return active revisions and all installed names, or None for a clean inventory."""
     rows = await daemon.installed(local, all_revisions=True)
+    if rows is None:
+        return None
     active_rows = [item for item in rows if item.status == "active"]
     active = {item.name: item for item in active_rows}
     if len(active) != len(active_rows):
@@ -97,7 +105,7 @@ async def inventory(local: httpx.AsyncClient) -> tuple[dict[str, daemon.Native],
 
 
 async def plan_selection(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     action: SnapAction,
     selection: Selection,
     local: httpx.AsyncClient,
@@ -122,7 +130,8 @@ async def plan_selection(
             outcome=Outcome.BLOCKED,
             summary="This catalog selection requires a supported Debian platform.",
         )
-    current, present_names = await inventory(local)
+    installed = await inventory(local)
+    current, present_names = ({}, set()) if installed is None else installed
     resources: list[Resource] = []
     visited: set[str] = set()
     path: set[str] = set()
@@ -164,7 +173,6 @@ async def plan_selection(
                             step_key="inventory",
                             payload={
                                 "action": "install",
-                                "release_digest": context.executor.release_digest,
                                 "consumer": "snap",
                                 "inventory": list(package_names),
                             },
@@ -197,7 +205,7 @@ async def plan_selection(
                     available = (
                         specs[dep].content() if dep in specs else await daemon.content(local, dep)
                     )
-                    if not tags <= available:
+                    if available is None or not tags <= available:
                         raise ValueError("A required content provider has different slots")
             desired = target.model_dump_json()
             owner = ResourceOwnership.CREATED if not observed else ResourceOwnership.MODIFIED
@@ -234,7 +242,7 @@ async def plan_selection(
 
 
 async def preview(
-    io: WorkerThreadIO, action: SnapAction, selection: Selection, context: PluginContext | None
+    io: ThreadIO, action: SnapAction, selection: Selection, context: PluginContext | None
 ) -> Plan:
     try:
         async with (
@@ -248,11 +256,12 @@ async def preview(
         ) from failure
 
 
-async def readback(io: WorkerThreadIO, local: httpx.AsyncClient, plan: Plan) -> Result:
-    installed_rows, present_names = await inventory(local)
+async def readback(io: ThreadIO, local: httpx.AsyncClient, plan: Plan) -> Result:
+    installed = await inventory(local)
+    active, present_names = ({}, set()) if installed is None else installed
     checked = []
     for resource in plan.resources:
-        item = installed_rows.get(resource.identity)
+        item = active.get(resource.identity)
         expected = resource.after
         if item:
             actual = (await observation(io, item)).model_dump_json()
@@ -269,7 +278,7 @@ async def readback(io: WorkerThreadIO, local: httpx.AsyncClient, plan: Plan) -> 
     )
 
 
-async def apply(io: WorkerThreadIO, approval: Approval) -> None:
+async def apply(io: ThreadIO, approval: Approval) -> None:
     if os.geteuid() != 0 or approval.action not in (
         SnapAction.INSTALL_APPS,
         SnapAction.UPDATE_APPS,
@@ -297,10 +306,12 @@ async def apply(io: WorkerThreadIO, approval: Approval) -> None:
                 is not Outcome.COMPLETE
             ):
                 raise ValueError("A shared revision changed during the operation")
-            items, present_names = await inventory(local)
-            if row.identity in present_names and row.identity not in items:
+            installed = await inventory(local)
+            active, present_names = ({}, set()) if installed is None else installed
+            item = active.get(row.identity)
+            if row.identity in present_names and item is None:
                 raise ValueError("The snap became inactive during the operation")
-            current = await observation(io, items[row.identity]) if row.identity in items else None
+            current = None if item is None else await observation(io, item)
             if (current.model_dump_json() if current else None) != row.before:
                 raise ValueError("The installed revision changed during the operation")
             if row.before == row.after:
@@ -310,11 +321,9 @@ async def apply(io: WorkerThreadIO, approval: Approval) -> None:
                 if current is None:
                     raise ValueError("The selected snap disappeared")
                 await daemon.preserve_data(io, local, current)
-                present, _ = await inventory(local)
-                if (
-                    current.name not in present
-                    or await observation(io, present[current.name]) != current
-                ):
+                installed = await inventory(local)
+                item = None if installed is None else installed[0].get(current.name)
+                if item is None or await observation(io, item) != current:
                     raise ValueError("The snap changed while saving its data")
                 await daemon.checked_tool(io, "remove", current.name, transaction=True)
             else:

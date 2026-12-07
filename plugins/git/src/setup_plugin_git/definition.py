@@ -1,13 +1,6 @@
 """Compose the installed handlers and their public action contracts."""
 
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.enums.operation import ActionMode
-from setup_system_sdk.contracts.enums.permissions import Permission
-from setup_system_sdk.contracts.manifests import Action, Requirement
-from setup_system_sdk.runtime.bindings import local_action
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.registry import ActionDefinition, PluginDefinition
+from __future__ import annotations
 
 from setup_plugin_git import actions as handlers
 from setup_plugin_git.actions import PluginActions
@@ -15,13 +8,27 @@ from setup_plugin_git.enums import GitAction
 from setup_plugin_git.identities import Identity, ImportIdentity, Style, UseIdentity
 from setup_plugin_git.keys import Probe, Revoke, Upload
 from setup_plugin_git.local_keys import Generate, RemoveLocal
-from setup_plugin_git.models import CleanupKeys, RetiredPackage, Settings
+from setup_plugin_git.models import CleanupKeys, Settings
+from setup_system.sdk.access import Permission
+from setup_system.sdk.plugins import (
+    Action,
+    ActionDefinition,
+    ActionMode,
+    Inputs,
+    LifecycleAction,
+    PluginContext,
+    PluginDefinition,
+    Requirement,
+    local_action,
+)
+from setup_system.sdk.system import PackageSelection
 
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
-    """Bind action services to this worker request."""
+    """Bind action services to the current extension context."""
     services = PluginActions(context)
     return PluginDefinition(
+        name="Git",
         settings_model=Settings,
         services=services,
         actions=(
@@ -31,7 +38,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Check Git",
                     mode=ActionMode.READ_ONLY,
                     step_key="check",
-                    contract_version="2",
                 ),
                 Inputs,
                 services.plan,
@@ -44,10 +50,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Configure author identity",
                     mode=ActionMode.MUTATION,
                     step_key="configure",
-                    contract_version="2",
                     target="configure",
                     permissions=[Permission.USER_FILES],
-                    supports_rollback=True,
                 ),
                 Settings,
                 Identity,
@@ -61,7 +65,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Create an SSH key",
                     mode=ActionMode.MUTATION,
                     step_key="generate-key",
-                    contract_version="2",
                     target="generate-key",
                     permissions=[Permission.ACCOUNT_KEYS],
                 ),
@@ -77,10 +80,9 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Install",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     target="install",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
                 Inputs,
@@ -93,10 +95,9 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Update",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     target="update",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
                 Inputs,
@@ -109,14 +110,13 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Uninstall",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     cleanup_phase="program",
                     target="uninstall",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
-                Inputs,
+                PackageSelection,
                 services.plan,
                 services.verify,
             ),
@@ -127,7 +127,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Upload public SSH key",
                     mode=ActionMode.MUTATION,
                     step_key="upload-key",
-                    contract_version="2",
                     target="upload-key",
                     permissions=[Permission.ACCOUNT_KEYS],
                 ),
@@ -143,7 +142,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Revoke owned SSH key",
                     mode=ActionMode.MUTATION,
                     step_key="revoke-key",
-                    contract_version="2",
                     target="revoke-key",
                     permissions=[Permission.ACCOUNT_KEYS],
                 ),
@@ -159,10 +157,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Import repository identity",
                     mode=ActionMode.MUTATION,
                     step_key="import-identity",
-                    contract_version="2",
                     target="import-identity",
                     permissions=[Permission.USER_FILES],
-                    supports_rollback=True,
                 ),
                 Settings,
                 ImportIdentity,
@@ -176,10 +172,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Apply identity to checkout",
                     mode=ActionMode.MUTATION,
                     step_key="use-identity",
-                    contract_version="2",
                     target="use-identity",
                     permissions=[Permission.USER_FILES],
-                    supports_rollback=True,
                 ),
                 Settings,
                 UseIdentity,
@@ -193,7 +187,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Revoke managed SSH keys",
                     mode=ActionMode.MUTATION,
                     step_key="remove-owned-keys",
-                    contract_version="2",
                     cleanup_phase="remote",
                     target="remove-owned-keys",
                     permissions=[Permission.ACCOUNT_KEYS],
@@ -210,10 +203,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Configure colors and aliases",
                     mode=ActionMode.MUTATION,
                     step_key="configure-style",
-                    contract_version="2",
                     target="configure-style",
                     permissions=[Permission.USER_FILES],
-                    supports_rollback=True,
                 ),
                 Settings,
                 Style,
@@ -227,7 +218,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Verify SSH account access",
                     mode=ActionMode.READ_ONLY,
                     step_key="verify-ssh",
-                    contract_version="2",
                     permissions=[Permission.ACCOUNT_KEYS],
                 ),
                 Settings,
@@ -240,7 +230,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Remove managed local SSH keys",
                     mode=ActionMode.MUTATION,
                     step_key="remove-local-keys",
-                    contract_version="2",
                     cleanup_phase="local",
                     target="remove-local-keys",
                     permissions=[Permission.ACCOUNT_KEYS],
@@ -250,27 +239,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 handlers.remove_files_plan,
                 handlers.verify_remove_files,
                 handlers.remove_files,
-            ),
-            ActionDefinition(
-                Action(
-                    id=GitAction.REMOVE_RETIRED,
-                    label="Remove one formerly managed package",
-                    mode=ActionMode.MUTATION,
-                    step_key="packages",
-                    contract_version="2",
-                    target="remove-retired-package",
-                    permissions=[Permission.ROOT],
-                    description=(
-                        "Migrate a package installed by a previous Git plugin. Review the "
-                        "selected package and its exact removal before installing from the "
-                        "new plugin."
-                    ),
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
-                    delegate="system.packages",
-                ),
-                RetiredPackage,
-                services.plan,
-                services.verify,
             ),
         ),
         capabilities={},

@@ -1,5 +1,7 @@
 """Read-only hardware and boot observations; absence is not a successful GUI test."""
 
+from __future__ import annotations
+
 from functools import partial
 from pathlib import Path
 
@@ -8,7 +10,6 @@ from setup_system_debian_platform.system_facts import (
     InspectionPaths,
     SystemSnapshot,
 )
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
 
 from setup_plugin_debian.adapters.clock import inspect_clock
 from setup_plugin_debian.adapters.encryption import (
@@ -22,10 +23,11 @@ from setup_plugin_debian.adapters.inspection_commands import (
     run_inspection,
     safe_absolute,
 )
+from setup_system.sdk.processes import ThreadIO
 
 
 def inspect_system(
-    io: WorkerThreadIO,
+    io: ThreadIO,
     home: Path,
     *,
     paths: InspectionPaths | None = None,
@@ -46,7 +48,7 @@ def inspect_system(
 
 
 def observations(
-    io: WorkerThreadIO, home: Path, *, sys_root: Path = Path("/sys"), boot: Path = Path("/boot")
+    io: ThreadIO, home: Path, *, sys_root: Path = Path("/sys"), boot: Path = Path("/boot")
 ) -> tuple[str, ...]:
     facts = inspect_system(io, home)
     vendors = {"0x8086": "Intel", "0x1002": "AMD", "0x10de": "NVIDIA", "0x1af4": "Virtio"}

@@ -1,14 +1,17 @@
 """Open a native account client in a foreground terminal on the local Wayland session."""
 
+from __future__ import annotations
+
 import os
 import stat
 import subprocess
 from pathlib import Path
 
-from setup_system_sdk.adapters.posix.environment import session_environment
-from setup_system_sdk.adapters.posix.system_paths import protected
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.enums.permissions import Permission
+from setup_plugin_linux.posix.environment import session_environment
+from setup_plugin_linux.posix.system_paths import protected
+
+from setup_system.sdk.access import Permission
+from setup_system.sdk.processes import ThreadIO
 
 PERMISSION = Permission.NATIVE_TERMINAL.value
 _FOOT = Path("/usr/bin/foot")
@@ -40,7 +43,7 @@ def available() -> bool:
         return False
 
 
-def run_native(io: WorkerThreadIO, argv: list[str], *, cwd: Path | None = None) -> int:
+def run_native(io: ThreadIO, argv: list[str], *, cwd: Path | None = None) -> int:
     """Wait for the client. Its terminal owns all prompts, codes and secret input."""
     timeout = io.terminal_timeout
     if not available():
@@ -56,8 +59,8 @@ def run_native(io: WorkerThreadIO, argv: list[str], *, cwd: Path | None = None) 
         raise ValueError("The native working directory is unavailable")
     return io.command(
         [str(_FOOT), "--config=/dev/null", "--", *argv],
-        cwd=cwd or Path.home(),
-        env=session_environment(io.processes.session_fields),
+        cwd=io.environment.user_paths.home if cwd is None else cwd,
+        env=session_environment(()),
         stdin=subprocess.DEVNULL,
         private_stdout=True,
         timeout=timeout,

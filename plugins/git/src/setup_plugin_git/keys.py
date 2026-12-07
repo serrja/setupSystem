@@ -1,5 +1,7 @@
 """Identify and manage individual GitHub authentication keys through its public API."""
 
+from __future__ import annotations
+
 import base64
 import hashlib
 import os
@@ -12,19 +14,22 @@ from typing import Annotated
 import httpx
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_public_key
 from pydantic import BaseModel, Field, TypeAdapter, field_validator
-from setup_system_sdk.adapters.failure_reporting import failure_report
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.errors import DownloadFailure, ErrorCode
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceEffect, ResourceOwnership
-from setup_system_sdk.contracts.failures import FailureReport, HTTPDetails, OperationError
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.operations.files.user_storage import capture_receipt, inside_home
+from setup_plugin_linux.files.user_storage import capture_receipt, inside_home
+from setup_plugin_linux.posix.commands import command
 
 from setup_plugin_git.enums import GitResource
+from setup_system.sdk.diagnostics import Redactor, present_error
+from setup_system.sdk.paths import PathService
+from setup_system.sdk.plugins import (
+    Inputs,
+    Outcome,
+    Plan,
+    Resource,
+    ResourceEffect,
+    ResourceOwnership,
+    Result,
+)
+from setup_system.sdk.processes import ThreadIO
 
 ACCOUNT_PATTERN = r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$"
 AccountName = Annotated[str, Field(min_length=1, max_length=100, pattern=ACCOUNT_PATTERN)]
@@ -96,7 +101,7 @@ def public_material(key: bytes) -> tuple[str, str]:
 
 
 @contextmanager
-def account_api(io: WorkerThreadIO, selection: KeyAccount) -> Iterator[httpx.Client]:
+def account_api(io: ThreadIO, selection: KeyAccount) -> Iterator[httpx.Client]:
     # Pin credentials to the explicitly named account for the entire request sequence.
     rc, token = command(
         io,
@@ -143,20 +148,8 @@ def request(
 ) -> bytes:
     with api.stream(method, endpoint, json=data) as response:
         if response.status_code != status:
-            raise OperationError(
-                FailureReport(
-                    code=ErrorCode.DOWNLOAD_FAILED,
-                    stage="github-key-api",
-                    message=(
-                        f"GitHub {method} {endpoint} returned HTTP {response.status_code} "
-                        f"(expected {status})"
-                    ),
-                    http=HTTPDetails(
-                        kind=DownloadFailure.HTTP,
-                        host=response.request.url.host,
-                        status=response.status_code,
-                    ),
-                )
+            raise RuntimeError(
+                f"GitHub {method} {endpoint} returned {response.status_code}; expected {status}"
             )
         content = bytearray()
         for block in response.iter_bytes(chunk_size=8192):
@@ -166,14 +159,14 @@ def request(
         return bytes(content)
 
 
-def keys(api: httpx.Client) -> list[RemoteKey]:
+def keys(api: httpx.Client) -> list[RemoteKey] | None:
     result = []
     for number in range(1, 6):
         raw = request(api, "GET", f"user/keys?per_page=100&page={number}", 200)
         rows = TypeAdapter(list[RemoteKey]).validate_json(raw)
         result.extend(rows)
         if len(rows) < 100:
-            return result
+            return result or None
     raise ValueError("Account key inventory exceeds the review limit")
 
 
@@ -191,9 +184,9 @@ def local_key(selection: PublicKey) -> tuple[str, str]:
     return public_material(original.strip())
 
 
-def access(io: WorkerThreadIO, selection: Probe) -> Plan:
+def access(io: ThreadIO, selection: Probe) -> Plan:
     _, fingerprint = local_key(selection)
-    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": str(Path.home())}
+    env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": str(PathService().current_user().home)}
     if "SSH_AUTH_SOCK" in os.environ:
         env["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
     result = io.command(
@@ -242,7 +235,7 @@ def access(io: WorkerThreadIO, selection: Probe) -> Plan:
     )
 
 
-def plan_upload(io: WorkerThreadIO, selection: Upload) -> Plan:
+def plan_upload(io: ThreadIO, selection: Upload) -> Plan:
     if not Path("/usr/bin/gh").is_file():
         return Plan(
             outcome=Outcome.BLOCKED,
@@ -252,8 +245,12 @@ def plan_upload(io: WorkerThreadIO, selection: Upload) -> Plan:
     with account_api(io, selection) as api:
         inventory = keys(api)
     _, fingerprint = local_key(selection)
-    existing = next(
-        (key for key in inventory if public_material(key.key.encode())[1] == fingerprint), None
+    existing = (
+        None
+        if inventory is None
+        else next(
+            (key for key in inventory if public_material(key.key.encode())[1] == fingerprint), None
+        )
     )
     row = Resource(
         kind=GitResource.REMOTE_KEY,
@@ -271,7 +268,7 @@ def plan_upload(io: WorkerThreadIO, selection: Upload) -> Plan:
     )
 
 
-def plan_revoke(io: WorkerThreadIO, holdings: tuple[Resource, ...], selection: Revoke) -> Plan:
+def plan_revoke(io: ThreadIO, selection: Revoke) -> Plan:
     if not Path("/usr/bin/gh").is_file():
         return Plan(
             outcome=Outcome.BLOCKED,
@@ -280,24 +277,15 @@ def plan_revoke(io: WorkerThreadIO, holdings: tuple[Resource, ...], selection: R
         )
     with account_api(io, selection) as api:
         inventory = keys(api)
-    matching = next((key for key in inventory if key.id == selection.key_id), None)
+    matching = (
+        None
+        if inventory is None
+        else next((key for key in inventory if key.id == selection.key_id), None)
+    )
     if not matching:
         return Plan(outcome=Outcome.NO_CHANGES, summary="The reviewed remote key is absent")
     fp = public_material(matching.key.encode())[1]
     target = identity(selection, fp)
-    if not any(
-        r.kind == GitResource.REMOTE_KEY
-        and r.ownership == ResourceOwnership.CREATED
-        and r.cleanup
-        and r.identity == target
-        and r.remote_id == str(selection.key_id)
-        and r.after == fp
-        for r in holdings
-    ):
-        return Plan(
-            outcome=Outcome.BLOCKED,
-            summary="The ledger does not record creation of this account key",
-        )
     return Plan(
         summary=f"Revoke remote SSH key {selection.key_id} ({fp}) on {target}",
         warnings=["Devices using this key will lose Git SSH access."],
@@ -305,17 +293,16 @@ def plan_revoke(io: WorkerThreadIO, holdings: tuple[Resource, ...], selection: R
             Resource(
                 kind=GitResource.REMOTE_KEY,
                 identity=target,
-                ownership=ResourceOwnership.CREATED,
+                ownership=ResourceOwnership.PREEXISTING,
                 effect=ResourceEffect.REMOVE,
                 before=fp,
                 remote_id=str(matching.id),
-                cleanup=True,
             )
         ],
     )
 
 
-def upload(io: WorkerThreadIO, selection: Upload, plan: Plan) -> Result:
+def upload(io: ThreadIO, selection: Upload, plan: Plan) -> Result:
     (row,) = plan.resources
     if row.kind != GitResource.REMOTE_KEY or row.identity != identity(selection, row.after or ""):
         raise ValueError("Confirmed key does not match this account and fingerprint")
@@ -354,7 +341,7 @@ def upload(io: WorkerThreadIO, selection: Upload, plan: Plan) -> Result:
     )
 
 
-def revoke(io: WorkerThreadIO, selection: Revoke, plan: Plan) -> Result:
+def revoke(io: ThreadIO, selection: Revoke, plan: Plan) -> Result:
     (row,) = plan.resources
     if (
         row.kind != GitResource.REMOTE_KEY
@@ -376,12 +363,14 @@ def revoke(io: WorkerThreadIO, selection: Revoke, plan: Plan) -> Result:
     )
 
 
-def verify_upload(io: WorkerThreadIO, selection: Upload, plan: Plan) -> Result:
+def verify_upload(io: ThreadIO, selection: Upload, plan: Plan) -> Result:
     (row,) = plan.resources
     if row.kind != GitResource.REMOTE_KEY or row.identity != identity(selection, row.after or ""):
         raise ValueError("Confirmed key does not match this account and fingerprint")
     with account_api(io, selection) as api:
         remote = keys(api)
+    if remote is None:
+        return Result(outcome=Outcome.PARTIAL, message="The account has no remote keys")
     matches = [key for key in remote if public_material(key.key.encode())[1] == row.after]
     if len(matches) == 1:
         row = row.model_copy(update={"remote_id": str(matches[0].id)})
@@ -393,7 +382,7 @@ def verify_upload(io: WorkerThreadIO, selection: Upload, plan: Plan) -> Result:
     return Result(outcome=Outcome.PARTIAL, message="Account key readback differs")
 
 
-def verify_revoke(io: WorkerThreadIO, selection: Revoke, plan: Plan) -> Result:
+def verify_revoke(io: ThreadIO, selection: Revoke, plan: Plan) -> Result:
     (row,) = plan.resources
     if (
         row.kind != GitResource.REMOTE_KEY
@@ -403,39 +392,23 @@ def verify_revoke(io: WorkerThreadIO, selection: Revoke, plan: Plan) -> Result:
         raise ValueError("Confirmed key does not match this account and fingerprint")
     with account_api(io, selection) as api:
         remote = keys(api)
-    if all(key.id != selection.key_id for key in remote):
+    if remote is None or all(key.id != selection.key_id for key in remote):
         return Result.observed(
             outcome=Outcome.COMPLETE, message="Remote key removal verified", resources=[row]
         )
     return Result(outcome=Outcome.PARTIAL, message="Account key readback differs")
 
 
-def owned_selections(holdings: tuple[Resource, ...]) -> list[Revoke]:
-    selections = []
-    for row in holdings:
-        if (
-            row.kind != GitResource.REMOTE_KEY
-            or not row.cleanup
-            or row.ownership != ResourceOwnership.CREATED
-        ):
-            continue
-        host, account, fingerprint = row.identity.split("/", 2)
-        if not row.remote_id or row.after != fingerprint:
-            raise ValueError("Review the incomplete ledger entry before removing a remote key")
-        selections.append(Revoke(host=host, account=account, key_id=int(row.remote_id)))
-    return sorted(selections, key=lambda s: (s.host, s.account, s.key_id))
-
-
-def cleanup_plan(io: WorkerThreadIO, holdings: tuple[Resource, ...], hosts: set[str]) -> Plan:
+def cleanup_plan(io: ThreadIO, selections: list[Revoke], hosts: set[str]) -> Plan:
     resources = []
-    for selection in owned_selections(holdings):
+    for selection in selections:
         if selection.host not in hosts:
             raise ValueError("Review the enterprise host before removing its keys")
-        plan = plan_revoke(io, holdings, selection)
+        plan = plan_revoke(io, selection)
         if plan.outcome == Outcome.BLOCKED:
             return plan
         if plan.outcome == Outcome.NO_CHANGES:
-            raise ValueError("Reconcile the missing remote key with its ledger entry")
+            raise ValueError("The selected remote key is absent. Update the selection.")
         resources.extend(plan.resources)
     return Plan(
         summary="Revoke the displayed managed SSH keys from their individual hosting accounts",
@@ -446,10 +419,10 @@ def cleanup_plan(io: WorkerThreadIO, holdings: tuple[Resource, ...], hosts: set[
 
 
 def cleanup(
-    io: WorkerThreadIO, holdings: tuple[Resource, ...], plan: Plan, *, readback: bool = False
+    io: ThreadIO, selections: list[Revoke], plan: Plan, *, readback: bool = False
 ) -> Result:
     verified: list[Resource] = []
-    for selection, row in zip(owned_selections(holdings), plan.resources, strict=True):
+    for selection, row in zip(selections, plan.resources, strict=True):
         if str(selection.key_id) != row.remote_id:
             raise ValueError("The remote identity changed")
         item = plan.model_copy(update={"resources": [row]})
@@ -459,9 +432,9 @@ def cleanup(
                 if result.outcome != Outcome.CHANGED:
                     raise ValueError("Remote key removal interrupted")
             result = verify_revoke(io, selection, item)
-        except (OperationError, ValueError, OSError, httpx.HTTPError) as error:
+        except (RuntimeError, ValueError, OSError, httpx.HTTPError) as error:
             return Result(
-                failure=failure_report(error, stage="github-key-removal"),
+                failure=present_error(error, Redactor()),
                 outcome=Outcome.PARTIAL,
                 message="Inspect the remaining key IDs",
                 resources=verified,

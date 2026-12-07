@@ -1,5 +1,7 @@
 """Validation defaults for immutable application contracts."""
 
+from __future__ import annotations
+
 from typing import Any, Self
 
 from pydantic import BaseModel, ConfigDict

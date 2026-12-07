@@ -1,5 +1,7 @@
 """Recheck the installed package before a privileged native operation."""
 
+from __future__ import annotations
+
 import importlib.util
 import os
 import sys
@@ -7,15 +9,16 @@ from pathlib import Path
 
 import anyio
 from setup_system_debian_platform.tool import verify_resource
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
+
+from setup_system.sdk.processes import ThreadIO, run_native
 
 
 def main() -> None:
-    anyio.run(native_call, lambda io: _main(io))
+    anyio.run(run_native, lambda io: _main(io))
 
 
 def _main(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> None:
     if os.geteuid() != 0:
         raise ValueError("This operation requires native administrative authorization.")

@@ -2,51 +2,43 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 import stat
 import subprocess
 from pathlib import Path
 
+from setup_plugin_linux.files import system_files
+from setup_plugin_linux.posix.system_paths import protected
 from setup_system_debian_platform import xkb
 from setup_system_debian_platform.clock import timezone_file, validate_timezone
 from setup_system_debian_platform.system_facts import InspectionPaths
-from setup_system_sdk.adapters.diagnostics import PartialApplyError, error_text
-from setup_system_sdk.adapters.posix.system_paths import protected
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.operations.files import system_files
 
-from .models import RegionalKind, RegionalReceipt
+from setup_system.sdk.processes import ThreadIO
+
+from .models import RegionalKind
 
 KEYBOARD = Path("/etc/default/keyboard")
 LOCALE = Path("/etc/locale.conf")
-STATE = Path("/var/lib/setup-system/regional")
 LOCALE_GEN = Path("/etc/locale.gen")
 SUPPORTED = Path("/usr/share/i18n/SUPPORTED")
 
 
-def _generated(io: WorkerThreadIO, value: str) -> bool:
+def _generated(io: ThreadIO, value: str) -> bool:
     return (
         value.lower().replace("utf-8", "utf8")
         in _command(io, ["/usr/bin/locale", "-a"]).lower().splitlines()
     )
 
 
-def _generate(
-    io: WorkerThreadIO, value: str, journal: Path, record: RegionalReceipt
-) -> RegionalReceipt:
+def _generate(io: ThreadIO, value: str) -> None:
     if _generated(io, value):
-        return record
+        return
     entry = value + " UTF-8"
     if entry not in SUPPORTED.read_text().splitlines():
         raise ValueError(f"Locale {value} is unavailable in the installed Debian locale data")
     protected(LOCALE_GEN, directory=False)
     original = LOCALE_GEN.read_bytes() if LOCALE_GEN.is_file() else b""
     if entry not in original.decode().splitlines():
-        backup = STATE / "backups" / (hashlib.sha256(original).hexdigest() + ".gen")
-        system_files.write_system(backup, original)
-        record = record.validated(locale_gen_backup=backup, locale_gen_existed=LOCALE_GEN.exists())
-        system_files.write_system(journal, record.model_dump_json(exclude_none=True).encode())
         system_files.write_system(
             LOCALE_GEN,
             original.rstrip(b"\n") + b"\n" + entry.encode() + b"\n",
@@ -55,7 +47,6 @@ def _generate(
     _command(io, ["/usr/sbin/locale-gen", "--keep-existing"])
     if not _generated(io, value):
         raise RuntimeError("Locale generation readback failed")
-    return record
 
 
 def _value(path: Path, key: str) -> str | None:
@@ -91,7 +82,7 @@ def actual(setting: str) -> str | None:
     raise ValueError("Unknown regional setting")
 
 
-def _command(io: WorkerThreadIO, args: list[str]) -> str:
+def _command(io: ThreadIO, args: list[str]) -> str:
     return io.command(
         args,
         timeout=90,
@@ -99,7 +90,7 @@ def _command(io: WorkerThreadIO, args: list[str]) -> str:
     ).stdout
 
 
-def validate(io: WorkerThreadIO, setting: str, value: str | None) -> str:
+def validate(io: ThreadIO, setting: str, value: str | None) -> str:
     if not isinstance(value, str):
         raise ValueError(f"Select an explicit {setting}")
     if setting == "timezone" and validate_timezone(value) == value:
@@ -117,9 +108,7 @@ def validate(io: WorkerThreadIO, setting: str, value: str | None) -> str:
     raise ValueError(f"Unsupported {setting} selection")
 
 
-def apply(
-    io: WorkerThreadIO, setting: RegionalKind, value: str | None, expected: str | None
-) -> None:
+def apply(io: ThreadIO, setting: RegionalKind, value: str | None, expected: str | None) -> None:
     desired = validate(io, setting, value)
     before = actual(setting)
     if equivalent(setting, before, desired):
@@ -127,19 +116,6 @@ def apply(
     if before != expected:
         raise ValueError(f"System {setting} changed after plan confirmation")
     path = {"keyboard": KEYBOARD, "locale": LOCALE}.get(setting)
-    record = RegionalReceipt(setting=setting, before=before, after=desired)
-    journal = STATE / (setting + ".json")
-    protected(journal, directory=False)
-    if journal.exists():
-        if journal.stat().st_size > 1024 * 1024 or journal.stat().st_nlink != 1:
-            raise ValueError("Unsafe previous regional receipt")
-        previous = journal.read_bytes()
-        parsed = RegionalReceipt.model_validate_json(previous, strict=True)
-        if parsed.setting != setting:
-            raise ValueError("Previous regional receipt belongs to a different setting")
-        if parsed.status != "complete":
-            saved = STATE / "backups" / ("prior-" + hashlib.sha256(previous).hexdigest() + ".json")
-            system_files.write_system(saved, previous)
     original = b""
     if path is not None:
         protected(path, directory=False)
@@ -148,15 +124,11 @@ def apply(
             if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
                 raise ValueError("Unsupported regional configuration file")
             original = path.read_bytes()
-            backup = STATE / "backups" / (hashlib.sha256(original).hexdigest() + ".conf")
-            system_files.write_system(backup, original)
-            record = record.validated(backup=backup, mode=stat.S_IMODE(info.st_mode))
-    system_files.write_system(journal, record.model_dump_json(exclude_none=True).encode())
     try:
         if setting == "timezone":
             _command(io, ["/usr/bin/timedatectl", "set-timezone", desired])
         elif setting == "locale":
-            record = _generate(io, desired, journal, record)
+            _generate(io, desired)
             _command(io, ["/usr/sbin/update-locale", "LANG=" + desired])
         else:
             text = original.decode()
@@ -176,11 +148,6 @@ def apply(
         if not equivalent(setting, actual(setting), desired):
             raise RuntimeError(f"{setting.title()} readback failed")
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        # Generation may have recorded a backup immediately before a subprocess failed.
-        record = RegionalReceipt.model_validate_json(journal.read_bytes(), strict=True).validated(
-            status="partial"
-        )
-        system_files.write_system(journal, record.model_dump_json(exclude_none=True).encode())
-        raise PartialApplyError(error_text(exc)) from exc
-    record = record.validated(status="complete")
-    system_files.write_system(journal, record.model_dump_json(exclude_none=True).encode())
+        raise RuntimeError(
+            f"Applying {setting} failed. Inspect the current configuration for partial changes."
+        ) from exc

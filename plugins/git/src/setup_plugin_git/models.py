@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from pydantic import Field
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
+
+from setup_plugin_git.keys import Revoke
+from setup_system.sdk.plugins import Inputs
+from setup_system.sdk.settings import PluginSettings
 
 
 class Settings(PluginSettings):
@@ -26,4 +28,6 @@ class RetiredPackage(Inputs):
 
 
 class CleanupKeys(Inputs):
-    pass
+    keys: list[Revoke] = Field(
+        min_length=1, max_length=32, description="Select exact keys by host, account and ID."
+    )

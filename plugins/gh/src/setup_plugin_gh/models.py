@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from pydantic import Field
-from setup_system_sdk.configuration.settings import PluginSettings
+
+from setup_system.sdk.settings import PluginSettings
 
 
 class Settings(PluginSettings):

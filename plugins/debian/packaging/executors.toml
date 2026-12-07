@@ -1,6 +1,6 @@
 # Reviewed handlers implemented by the package-owned launcher and its installed recipes.
 [handlers]
-debian = ["packages", "package-cleanup", "operation.recovery"]
+debian = ["packages", "package-cleanup"]
 greeter = ["activate-login"]
 plymouth = ["install", "update", "configure"]
 regional = ["timezone", "locale", "keyboard"]

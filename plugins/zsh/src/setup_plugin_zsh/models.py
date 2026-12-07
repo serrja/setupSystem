@@ -1,9 +1,12 @@
 """Typed inputs and settings for this plugin."""
 
+from __future__ import annotations
+
 from typing import Literal
 
 from pydantic import Field
-from setup_system_sdk.contracts.common import EnvironmentValue, Inputs
+
+from setup_system.sdk.plugins import EnvironmentValue, Inputs
 
 
 class Terminal(EnvironmentValue):

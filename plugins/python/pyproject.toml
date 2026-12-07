@@ -8,7 +8,7 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "Python tools workstation tools"
 license = "MIT"
-dependencies = ["setup-system-sdk>=4,<5", "setup-system-toolchain>=2,<3"]
+dependencies = ["setup-system>=0.7.0.dev0,<1", "setup-system-toolchain>=2,<3"]
 
 [project.entry-points."setup_system.plugins"]
 python = "setup_plugin_python.definition:definition"
@@ -18,11 +18,3 @@ packages = ["src/setup_plugin_python"]
 
 [tool.hatch.build.targets.sdist]
 exclude = ["/toolchain"]
-
-[tool.setup-system.manifest]
-name = "Python tools"
-author = "serrja"
-source = "https://github.com/serrja/setupSystem"
-capabilities = ["toolchain", "native-editor-tools"]
-dependencies = []
-pages = ["overview", "settings", "actions", "resources", "history", "help"]

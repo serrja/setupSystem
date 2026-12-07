@@ -12,8 +12,9 @@ from types import FrameType
 
 import anyio
 from pydantic import ConfigDict, Field, JsonValue, StrictBool, StrictFloat, StrictInt, TypeAdapter
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO, native_call
-from setup_system_sdk.contracts.base import ContractModel
+
+from setup_system.sdk.plugins import ContractModel
+from setup_system.sdk.processes import ThreadIO, run_native
 
 from .models import DisplayOutput, MonitorLayout
 
@@ -38,7 +39,7 @@ class OutputFacts(OutputStatus):
     y: StrictInt
 
 
-def _hyprctl(io: WorkerThreadIO, *args: str) -> str:
+def _hyprctl(io: ThreadIO, *args: str) -> str:
     if os.geteuid() == 0 or not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
         raise ValueError("Monitor layout needs a running user Hyprland session")
     try:
@@ -53,8 +54,8 @@ def _hyprctl(io: WorkerThreadIO, *args: str) -> str:
 
 
 def discover_outputs(
-    io: WorkerThreadIO,
-) -> tuple[DisplayOutput, ...]:
+    io: ThreadIO,
+) -> tuple[DisplayOutput, ...] | None:
     """Expose only active, addressable outputs with advertised modes."""
     result: list[DisplayOutput] = []
     for row in TypeAdapter(tuple[dict[str, JsonValue], ...]).validate_json(
@@ -74,15 +75,16 @@ def discover_outputs(
             output=facts.name, mode=closest, scale=facts.scale, x=facts.x, y=facts.y
         )
         result.append(DisplayOutput(current=layout, modes=modes))
-    return tuple(result)
+    return tuple(result) if result else None
 
 
-def validate_layouts(
-    io: WorkerThreadIO, layouts: tuple[MonitorLayout, ...]
-) -> tuple[MonitorLayout, ...]:
+def validate_layouts(io: ThreadIO, layouts: tuple[MonitorLayout, ...]) -> tuple[MonitorLayout, ...]:
     if not layouts:
         return ()
-    current = {item.current.output: item for item in discover_outputs(io)}
+    rows = discover_outputs(io)
+    if rows is None:
+        raise ValueError("The active session has no available outputs")
+    current = {item.current.output: item for item in rows}
     if len(layouts) != len({layout.output for layout in layouts}):
         raise ValueError("An output can only appear once in a monitor layout")
     for layout in layouts:
@@ -95,12 +97,15 @@ def validate_layouts(
     return tuple(current[layout.output].current for layout in layouts)
 
 
-def _matches(io: WorkerThreadIO, layouts: tuple[MonitorLayout, ...]) -> bool:
-    observed = {item.current.output: item.current for item in discover_outputs(io)}
+def _matches(io: ThreadIO, layouts: tuple[MonitorLayout, ...]) -> bool:
+    rows = discover_outputs(io)
+    if rows is None:
+        return not layouts
+    observed = {item.current.output: item.current for item in rows}
     return all(observed.get(layout.output) == layout for layout in layouts)
 
 
-def _wait_for(io: WorkerThreadIO, layouts: tuple[MonitorLayout, ...]) -> bool:
+def _wait_for(io: ThreadIO, layouts: tuple[MonitorLayout, ...]) -> bool:
     deadline = time.monotonic() + 2
     while not _matches(io, layouts):
         if time.monotonic() >= deadline:
@@ -109,7 +114,7 @@ def _wait_for(io: WorkerThreadIO, layouts: tuple[MonitorLayout, ...]) -> bool:
     return True
 
 
-def _preview(io: WorkerThreadIO, layouts: tuple[MonitorLayout, ...], stopped: Event) -> None:
+def _preview(io: ThreadIO, layouts: tuple[MonitorLayout, ...], stopped: Event) -> None:
     original = validate_layouts(io, layouts)
     if not layouts:
         raise ValueError("Select an output to preview")
@@ -141,7 +146,7 @@ def preview_layout(layouts: tuple[MonitorLayout, ...]) -> None:
 
     previous = {sig: signal.signal(sig, interrupted) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
-        anyio.run(native_call, lambda io: _preview(io, layouts, stopped))
+        anyio.run(run_native, lambda io: _preview(io, layouts, stopped))
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

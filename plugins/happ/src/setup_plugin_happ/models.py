@@ -1,10 +1,13 @@
 """Typed inputs and settings for this plugin."""
 
+from __future__ import annotations
+
 from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import Field, IPvAnyAddress, IPvAnyNetwork, field_validator, model_validator
-from setup_system_sdk.contracts.common import Inputs
+
+from setup_system.sdk.plugins import Inputs
 
 Domain = Annotated[
     str,
@@ -30,7 +33,12 @@ class ForgetSubscription(SubscriptionID):
 
 
 class ForgetAll(Inputs):
-    """Forget only verified local subscription and route records."""
+    subscriptions: list[Slug] = Field(
+        min_length=1,
+        max_length=32,
+        description="Select the exact local subscription IDs to forget.",
+        json_schema_extra={"ui": {"widget": "selection_list", "choice_provider": "subscriptions"}},
+    )
 
 
 class Subscription(Inputs):

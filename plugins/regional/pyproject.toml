@@ -8,18 +8,10 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "Independent Debian regional settings"
 license = "MIT"
-dependencies = ["setup-system-debian-platform>=1,<2", "setup-system-sdk>=4,<5"]
+dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system-debian-platform>=1,<2", "setup-system>=0.7.0.dev0,<1"]
 
 [project.entry-points."setup_system.plugins"]
 regional = "setup_plugin_regional.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/setup_plugin_regional"]
-
-[tool.setup-system.manifest]
-name = "Regional settings"
-author = "serrja"
-source = "https://github.com/serrja/setupSystem"
-capabilities = ["locale-generation", "console-keyboard"]
-dependencies = []
-pages = []

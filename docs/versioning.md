@@ -1,3 +1,3 @@
-# 📦 Versioning
+# Versioning
 
-Host and SDK versions come from their Python distribution metadata. Each plugin declares its own release version, supported SDK range and capability contract versions. Executable steps include the release digest and generation used during preview. Preserve published releases and verify the installed artifacts before promotion.
+The host wheel versions the application and its embedded SDK together. Independently installed plugins declare their host compatibility using normal Python dependencies and keep their own distribution versions. The shared provider allocates the host release version from the source `pyproject.toml`. See [release delivery](release_guide.md).

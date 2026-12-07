@@ -1,11 +1,5 @@
-# 🧩 Python tools
+# Python tools
 
-Python tools workstation tools.
+Choose Configure user tools to review Ruff and optionally basedpyright. uv resolves compatible binary wheels and installs them in the private tool environment. The verified executables are exposed through wrappers under the user's local bin directory.
 
-## ⚙️ Configure tools
-
-Install Ruff and basedpyright into an isolated uv environment. Resolve only stable compatible binary wheels from PyPI. Review the immutable release before publishing command wrappers.
-
-## 🧹 Recovery
-
-Removing Debian packages checks the confirmed removal closure. Keep project trees and locally edited tools. Review each recorded resource before cleanup.
+Use Remove user tools to review the current environment and its wrapper files. Debian prerequisites can be removed separately after reviewing the selected package closure.

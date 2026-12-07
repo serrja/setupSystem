@@ -4,9 +4,9 @@
   "files": {
     ".github/PULL_REQUEST_TEMPLATE.md": {
       "source": "template/.github/PULL_REQUEST_TEMPLATE.md.jinja",
-      "sha256": "15360b4eed930d050717776099b966788193c24dd843a144f421e7e35e1c4ec4",
+      "sha256": "db4063bd4dd1bcb4226ea9bd7d45347848f58a951654514b5f751befe1d32871",
       "sourceSha256": "ace4038d79b02d6aacf779739ae7c9bd7179fbf9e57d5e2d1d14e08466858544",
-      "adaptation": "Describe isolated manual observations under the current product test policy."
+      "adaptation": "Use the local main-only review form and report executed validation and limits."
     },
     ".github/ISSUE_TEMPLATE/bug.yml": {
       "source": "template/.github/ISSUE_TEMPLATE/bug.yml",
@@ -15,41 +15,6 @@
     ".github/ISSUE_TEMPLATE/feature.yml": {
       "source": "template/.github/ISSUE_TEMPLATE/feature.yml",
       "sha256": "0b80a1e2b30ffc501f321a38b0c60396f309eb73e8aeff0c3a45710009dd23bd"
-    },
-    ".github/workflows/contribution.yml": {
-      "source": "template/.github/workflows/contribution.yml",
-      "sourceSha256": "5ffc172c7c0881ae18e7243ee718dcc2693922f4864cafd73ab895054e30d272",
-      "adaptation": "Consumer guard uses approved lowerCamelCase names and working-to-test, test-to-dev, dev-to-main promotion; tested without checking out PR code.",
-      "sha256": "53e6c1d337163ba431d28d2b7c5b0263a46a4d4ce5d49f59e93052b8521ebccb"
-    },
-    "docker/quality.mk": {
-      "source": "template/docker/quality.mk",
-      "sha256": "38de6620dffbd2ccf4b3f56017d8dd0a61ded95f871887d85149d7a679d5955a",
-      "revision": "b95e247bc59123decdb02e4db6d98fa761b69786",
-      "sourceSha256": "31f2a873741ca440de1d021e7c767dc0069c56c62ce6b859b944cc437ce098c1",
-      "adaptation": "The local product has no automated behavioural suite or coverage report."
-    },
-    "docker/quality-python.mk": {
-      "source": "template/docker/quality-python.mk",
-      "sha256": "a37f68e11bff3a77bd46def161a497b6412dd9430cb4e86fc85965190f647bdd",
-      "revision": "1aaab606373980a6084ae1a69069280241fb27de",
-      "sourceSha256": "7a035479394a82b085e67f986a237c964e085022594678d2bba490529e18d655",
-      "adaptation": "The local product has no automated behavioural suite or coverage report."
-    },
-    "docker/source_identity.sh": {
-      "source": "template/docker/source_identity.sh",
-      "sha256": "efe087bf133fc2c4c9a02ee4a3935e77d4a39ded3b14387c3dde0d90ef25ecc7",
-      "revision": "1aaab606373980a6084ae1a69069280241fb27de"
-    },
-    "docker/release.py": {
-      "source": "template/docker/release.py",
-      "sha256": "345b82b5036b8ac162778ba69af20cf1d45e2ccc28038a168f2b6882de9587a3",
-      "revision": "b95e247bc59123decdb02e4db6d98fa761b69786"
-    },
-    "docker/python_release.py": {
-      "source": "template/docker/python_release.py",
-      "revision": "8bb73ec1eada479003785d362aeb4b9d382e1194",
-      "sha256": "26aee92df4657dbaab549ef3bbebf03c8a4a75b1885b5397e58cb5dc7672cd2a"
     }
   },
   "rules": {

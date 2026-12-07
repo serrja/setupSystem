@@ -1,43 +1,48 @@
 """Prepare subscription-scoped Happ imports through the public routing format."""
 
+from __future__ import annotations
+
 import base64
 import os
 from importlib.resources import files as package_files
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.secrets import SecretUnavailableError, read_secret
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import FileResourceKind, ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.operations.files.cleanup import owned_file_removal, remove_owned_file
-from setup_system_sdk.operations.files.publication import FilePublication
-from setup_system_sdk.operations.files.user_storage import inside_home
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.services import ActionServices
+from setup_plugin_linux.files.cleanup import file_removal, remove_file
+from setup_plugin_linux.files.publication import FilePublication
+from setup_plugin_linux.files.user_storage import inside_home
 
 from setup_plugin_happ.enums import PluginAction
 from setup_plugin_happ.models import (
+    ForgetAll,
     ForgetSubscription,
     PublicRoute,
     Route,
     Subscription,
     SubscriptionID,
 )
+from setup_system.sdk.access import SecretUnavailableError, read_secret
+from setup_system.sdk.environment import EnvironmentService
+from setup_system.sdk.paths import AppPathSettings, PathService
+from setup_system.sdk.plugins import (
+    ActionServices,
+    Inputs,
+    Outcome,
+    Plan,
+    PluginContext,
+    Resource,
+    Result,
+    run_sync,
+)
+from setup_system.sdk.settings import PluginSettings
 
 
 def root() -> Path:
-    return inside_home(
-        Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-        / "setup-system"
-        / "plugins"
-        / "happ"
-        / "subscriptions"
+    service = PathService()
+    _, app = service.resolve_current(
+        EnvironmentService.snapshot_current(), settings=AppPathSettings()
     )
+    return inside_home(service.for_plugin(app, "happ").config_dir / "subscriptions")
 
 
 def subscription_file(key: str) -> Path:
@@ -104,7 +109,7 @@ class PluginActions(ActionServices):
 
     def __init__(self, context: PluginContext | None = None) -> None:
         super().__init__(context)
-        self.publication = FilePublication(self.files, lambda path: 0o600, False, self.holdings)
+        self.publication = FilePublication(self.files, lambda path: 0o600, False)
 
     def files(self, action_id: str, settings: PluginSettings, inputs: Inputs) -> dict[Path, bytes]:
         if action_id == PluginAction.SAVE_SUBSCRIPTION:
@@ -120,35 +125,21 @@ class PluginActions(ActionServices):
             return {path: content}
         raise ValueError("Unexpected subscription action")
 
-    def removal(self, directory: Path) -> Plan:
+    def removal(self, subscriptions: list[str]) -> Plan:
+        if len(set(subscriptions)) != len(subscriptions):
+            raise ValueError("Select each subscription once")
         rows = []
-        warnings = []
-        for r in sorted(self.holdings, key=lambda r: r.identity):
-            path = Path(r.identity)
-            if (
-                r.kind != FileResourceKind.FILE
-                or not path.is_relative_to(directory)
-                or not r.cleanup
-                or r.ownership != ResourceOwnership.CREATED
-            ):
-                continue
-            if len(path.relative_to(root()).parts) != 2 or (
-                path.name != "subscription.json" and path.suffix != ".happ"
-            ):
-                return Plan(outcome=Outcome.BLOCKED, summary="Review the unexpected local record")
-            reviewed = owned_file_removal(self.holdings, path)
-            if reviewed.outcome != Outcome.READY:
-                return Plan(
-                    outcome=Outcome.BLOCKED,
-                    summary="Reconcile the modified or missing local record",
-                )
-            rows.extend(reviewed.resources)
-            warnings.extend(reviewed.warnings)
+        for subscription in subscriptions:
+            read_subscription(subscription)
+            directory = root() / subscription
+            for path in sorted(directory.iterdir()):
+                if path.name != "subscription.json" and path.suffix != ".happ":
+                    continue
+                rows.extend(file_removal(path).resources)
         return Plan(
             outcome=Outcome.READY if rows else Outcome.NO_CHANGES,
-            summary="Remove only the displayed managed subscription and route files",
+            summary="Forget the selected local subscription and route files",
             resources=rows,
-            warnings=warnings[:64],
         )
 
     async def plan_removal(
@@ -158,10 +149,12 @@ class PluginActions(ActionServices):
         inputs: Inputs,
         context: PluginContext | None,
     ) -> Plan:
-        directory = root()
-        if action_id == PluginAction.FORGET_LOCAL:
-            directory /= ForgetSubscription.model_validate(inputs.model_dump()).subscription
-        return await run_sync(self.removal, directory)
+        subscriptions = (
+            [ForgetSubscription.model_validate(inputs.model_dump()).subscription]
+            if action_id == PluginAction.FORGET_LOCAL
+            else ForgetAll.model_validate(inputs.model_dump()).subscriptions
+        )
+        return await run_sync(self.removal, subscriptions)
 
     @staticmethod
     def manual_plan(action_id: str, record: Subscription) -> Plan:
@@ -275,25 +268,25 @@ class PluginActions(ActionServices):
         query: str,
         settings: PluginSettings,
         context: PluginContext | None = None,
-    ) -> list[str]:
-        def list_ids() -> list[str]:
+    ) -> list[str] | None:
+        if provider != "subscriptions":
+            raise ValueError(f"Unknown Happ choice provider {provider}")
+
+        def list_ids() -> list[str] | None:
             directory = root()
             if not directory.is_dir():
-                return []
-            result: list[str] = []
+                return None
+            result = []
             with os.scandir(directory) as rows:
-                for index, entry in enumerate(rows):
-                    if index >= 512 or len(result) >= 50:
-                        break
-                    if entry.name.startswith(query) and entry.is_dir(follow_symlinks=False):
-                        try:
-                            read_subscription(entry.name)
-                        except (OSError, ValueError):
-                            continue
-                        result.append(entry.name)
-            return sorted(result)
+                for entry in rows:
+                    if query.casefold() in entry.name.casefold() and entry.is_dir(
+                        follow_symlinks=False
+                    ):
+                        if (Path(entry.path) / "subscription.json").is_file():
+                            result.append(read_subscription(entry.name).subscription)
+            return sorted(result) or None
 
-        return await run_sync(list_ids) if provider == "subscriptions" else []
+        return await run_sync(list_ids)
 
     async def execute_removal(
         self,
@@ -309,10 +302,10 @@ class PluginActions(ActionServices):
         done: list[Resource] = []
         for row in plan.resources:
             path = Path(row.identity)
-            candidate = owned_file_removal(self.holdings, path)
+            candidate = file_removal(path)
             if (
                 candidate.resources != [row]
-                or remove_owned_file(self.holdings, path, candidate).outcome != Outcome.CHANGED
+                or remove_file(path, candidate).outcome != Outcome.CHANGED
             ):
                 return Result(
                     outcome=Outcome.PARTIAL,

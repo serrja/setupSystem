@@ -1,48 +1,49 @@
 name: CI
 on:
   push:
-    branches: [test, dev, main]
+    branches: [main]
   pull_request:
-    branches: [test, dev, main]
-  workflow_dispatch:
+    branches: [main]
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  verify:
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     outputs:
       package-name: ${{ steps.release-target.outputs.package-name }}
       version-target: ${{ steps.release-target.outputs.version-target }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    env:
-      PYTHONDONTWRITEBYTECODE: '1'
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: ./.github/actions/actionlint
-      - uses: astral-sh/setup-uv@5a7eac68fb9809dea845d802897dc5c723910fa3 # v7.1.3
+      - uses: astral-sh/setup-uv@5a7eac68fb9809dea845d802897dc5c723910fa3
         with:
           version: '0.12.15'
           enable-cache: true
-          cache-dependency-glob: uv.lock
-      - name: Prepare the host toolchain
-        run: |
-          uv python install 3.14.7
-          uv sync --locked --package setup-system --python 3.14.7
-      - name: Static checks, test environment and distribution build
-        run: make check build
-      - name: Check installed host and SDK distributions
-        run: make check-installed
-      - name: Read release identity from canonical native metadata
+      - run: make prepare check
+      - name: Read canonical release identity
         id: release-target
-        run: uv run --locked python -I docker/release_target.py >> "$GITHUB_OUTPUT"
-  plugins:
-    runs-on: ubuntu-24.04
+        shell: bash
+        run: |
+          uv run --locked python -c '
+          import tomllib
+          from packaging.version import Version
+          with open("pyproject.toml", "rb") as stream:
+              project = tomllib.load(stream)["project"]
+          print("package-name=" + project["name"])
+          print("version-target=" + Version(project["version"]).base_version)
+          ' >> "$GITHUB_OUTPUT"
+  compatibility:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -50,49 +51,68 @@ jobs:
       - uses: astral-sh/setup-uv@5a7eac68fb9809dea845d802897dc5c723910fa3
         with:
           version: '0.12.15'
-      - run: uv build --all-packages
-      - run: uv run --locked --all-packages python docker/plugin_reference.py
-      - run: make plugin-types plugins-check
-  compatibility:
+      - name: Run the installed host on Python 3.12 without extensions
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv build --wheel --python 3.12
+          uv export --locked --package setup-system --no-dev --no-emit-workspace --output-file deps.txt
+          uv venv --python 3.12 "$RUNNER_TEMP/installed"
+          python="$RUNNER_TEMP/installed/bin/python"
+          if [[ "$RUNNER_OS" == Windows ]]; then python="$RUNNER_TEMP/installed/Scripts/python.exe"; fi
+          uv pip sync --require-hashes --only-binary=:all: --python "$python" deps.txt
+          uv pip install --no-deps --no-index --python "$python" dist/setup_system-*.whl
+          cd "$RUNNER_TEMP"
+          "$python" -I -B -m setup_system --version
+          "$python" -I -B -c 'from setup_system.sdk.paths import PathService; from setup_system.sdk.processes import AsyncProcessRunner; assert PathService().current_user().home.is_absolute()'
+  packaging:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      PYTHONDONTWRITEBYTECODE: '1'
+    timeout-minutes: 25
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: astral-sh/setup-uv@5a7eac68fb9809dea845d802897dc5c723910fa3 # v7.1.3
+      - uses: astral-sh/setup-uv@5a7eac68fb9809dea845d802897dc5c723910fa3
         with:
           version: '0.12.15'
           enable-cache: true
-          cache-dependency-glob: uv.lock
-      - name: Verify the declared minimum Python runtime
+      - name: Build every distribution and validate the installed host
+        run: make build check-installed PYTHON=3.13
+      - name: Verify the offline Debian package and installed wheelhouse
+        shell: bash
         run: |
-          uv python install 3.12
-          uv sync --locked --package setup-system --python 3.12
-          make check
+          set -euo pipefail
+          work="$RUNNER_TEMP/debian"
+          mkdir -p "$work"
+          wheel=(dist/setup_system-[0-9]*.whl)
+          version=${wheel[0]#dist/setup_system-}
+          version=${version%%-*}
+          # The Deb smoke uses a development host wheel and its valid Debian version.
+          uv run --locked --python 3.13 --all-packages python -m plugins.debian.tooling.catalog \
+            --wheels dist --host-wheel "${wheel[0]}" --output "$work/runtime"
+          uv run --locked --python 3.13 --all-packages python plugins/debian/packaging/build.py \
+            --source "$GITHUB_SHA" --version "$version" --wheels dist --runtime-assets "$work/runtime" --output "$work"
+          uv run --locked --python 3.13 --all-packages python -m plugins.debian.tooling.check_package \
+            "$work/setup-system_${version}_all.deb"
   required:
     outputs:
-      package-name: ${{ needs.verify.outputs.package-name }}
-      version-target: ${{ needs.verify.outputs.version-target }}
+      package-name: ${{ needs.quality.outputs.package-name }}
+      version-target: ${{ needs.quality.outputs.version-target }}
     if: always()
-    needs: [verify, compatibility, plugins]
+    needs: [quality, compatibility, packaging]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - env:
-          VERIFY: ${{ needs.verify.result }}
-          PLUGINS: ${{ needs.plugins.result }}
+          QUALITY: ${{ needs.quality.result }}
           COMPATIBILITY: ${{ needs.compatibility.result }}
+          PACKAGING: ${{ needs.packaging.result }}
         run: |
-          set -euo pipefail
-          test "$VERIFY" = success
+          test "$QUALITY" = success
           test "$COMPATIBILITY" = success
-          test "$PLUGINS" = success
+          test "$PACKAGING" = success
   release-allocation:
-    if: github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'main')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: required
     permissions:
       contents: write
@@ -118,99 +138,74 @@ jobs:
       actions: read
       id-token: write
       attestations: write
-    env:
-      PYTHONDONTWRITEBYTECODE: '1'
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
     defaults:
       run:
         working-directory: source
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           ref: ${{ needs.release-allocation.outputs.source-sha }}
           persist-credentials: false
           path: source
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: pokerlost/.github
           ref: 3b732e1e77db9cc78a0bd97eb24c1bff9db35169
           persist-credentials: false
           path: provider
-      - name: Keep the native environment and dependency cache outside source
-        run: |
-          printf 'UV_PROJECT_ENVIRONMENT=%s/h02-native-env\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-          printf 'UV_CACHE_DIR=%s/h02-uv-cache\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
-      - uses: astral-sh/setup-uv@5a7eac68fb9809dea845d802897dc5c723910fa3 # v7.1.3
+      - uses: astral-sh/setup-uv@5a7eac68fb9809dea845d802897dc5c723910fa3
         with:
           version: '0.12.15'
           enable-cache: true
           cache-dependency-glob: source/uv.lock
-      - name: Prepare the existing locked native toolchain without installing source
-        run: |
-          set -euo pipefail
-          unset GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_RUNTIME_TOKEN
-          uv python install 3.14.7
-          uv sync --locked --package setup-system --no-install-project --python 3.14.7
-      - name: Build the allocated version from an isolated exact-source export
+      - name: Build and verify the allocated version
         env:
           ALLOCATION_JSON: ${{ needs.release-allocation.outputs.allocation }}
           ALLOCATION_SHA256: ${{ needs.release-allocation.outputs.allocation-sha256 }}
-        run: |
-          set -euo pipefail
-          unset GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_RUNTIME_TOKEN
-          printf '%s' "$ALLOCATION_JSON" > "$RUNNER_TEMP/allocation.json"
-          cp -- pyproject.toml "$RUNNER_TEMP/source-pyproject.toml"
-          "$UV_PROJECT_ENVIRONMENT/bin/python" docker/python_release.py build \
-            --allocation "$RUNNER_TEMP/allocation.json" --allocation-sha256 "$ALLOCATION_SHA256" \
-            --provider-ref 3b732e1e77db9cc78a0bd97eb24c1bff9db35169 \
-            --destination "$RUNNER_TEMP/h02-source" --output "$RUNNER_TEMP/h02-dist" \
-            --evidence "$RUNNER_TEMP/build-tool.json" --source-pyproject "$RUNNER_TEMP/source-pyproject.toml"
-      - name: Independently inspect native archive metadata
-        env:
+          PYTHON_VERSION: ${{ needs.release-allocation.outputs.python-version }}
+          SOURCE_SHA: ${{ needs.release-allocation.outputs.source-sha }}
           VERSION_TARGET: ${{ needs.required.outputs.version-target }}
         run: |
           set -euo pipefail
           unset GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_RUNTIME_TOKEN
-          "$UV_PROJECT_ENVIRONMENT/bin/python" ../provider/scripts/python_artifacts.py verify \
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          printf '%s' "$ALLOCATION_JSON" > "$RUNNER_TEMP/allocation.json"
+          printf '%s  %s\n' "$ALLOCATION_SHA256" "$RUNNER_TEMP/allocation.json" | sha256sum --check
+          cp pyproject.toml "$RUNNER_TEMP/source-pyproject.toml"
+          export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/native"
+          uv sync --locked --package setup-system --no-install-workspace --python 3.14.7
+          uv version --frozen "$PYTHON_VERSION"
+          uv build --package setup-system --no-build-isolation --no-create-gitignore --python "$UV_PROJECT_ENVIRONMENT/bin/python" \
+            --out-dir "$RUNNER_TEMP/h02-dist"
+          cp "$RUNNER_TEMP/source-pyproject.toml" pyproject.toml
+          "$UV_PROJECT_ENVIRONMENT/bin/python" -I ../provider/scripts/python_artifacts.py verify \
             --allocation "$RUNNER_TEMP/allocation.json" --directory "$RUNNER_TEMP/h02-dist" \
             --source-pyproject "$RUNNER_TEMP/source-pyproject.toml" --version-target "$VERSION_TARGET" \
             > "$RUNNER_TEMP/native-metadata.json"
-      - name: Accept the allocated wheel outside the source checkout
-        run: |
-          set -euo pipefail
-          unset GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_RUNTIME_TOKEN
-          uv export --locked --no-dev --package setup-system --no-emit-workspace --output-file "$RUNNER_TEMP/installed-requirements.txt"
-          uv venv --python 3.14.7 "$RUNNER_TEMP/h02-installed"
-          uv pip sync --require-hashes --python "$RUNNER_TEMP/h02-installed/bin/python" "$RUNNER_TEMP/installed-requirements.txt"
-          uv build --package setup-system-sdk --wheel --out-dir "$RUNNER_TEMP/sdk-dist"
-          uv pip install --no-deps --no-index --python "$RUNNER_TEMP/h02-installed/bin/python" "$RUNNER_TEMP/sdk-dist/"setup_system_sdk-*.whl
-          uv pip install --no-deps --no-index --python "$RUNNER_TEMP/h02-installed/bin/python" "$RUNNER_TEMP/h02-dist/"*.whl
-          mkdir "$RUNNER_TEMP/h02-smoke"
-          cp "$RUNNER_TEMP/h02-source/pyproject.toml" "$RUNNER_TEMP/h02-smoke/pyproject.toml"
-          export PATH="$RUNNER_TEMP/h02-installed/bin:$PATH"
-          cd "$RUNNER_TEMP/h02-smoke"
-          "$RUNNER_TEMP/h02-installed/bin/python" -I -B "$GITHUB_WORKSPACE/source/docker/verify-installed.py" \
-            --wheel "$RUNNER_TEMP/h02-dist/"*.whl
-      - name: Record measured tools, original allocation and actual builder job identity
+          make check-installed ARTIFACTS="$RUNNER_TEMP/h02-dist"
+      - name: Record the verified artifact and builder identity
         env:
           GH_TOKEN: ${{ github.token }}
           ALLOCATION_SHA256: ${{ needs.release-allocation.outputs.allocation-sha256 }}
+          SOURCE_SHA: ${{ needs.release-allocation.outputs.source-sha }}
         run: |
           set -euo pipefail
-          job_id="$(gh api --hostname github.com --paginate \
+          BUILDER_JOB_ID="$(gh api --paginate \
             "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs[] | select(.name == "release-builder") | .id')"
+          export BUILDER_JOB_ID
+          UV_VERSION="$(uv --version | cut -d ' ' -f 2)"
+          export UV_VERSION
           unset GH_TOKEN GITHUB_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_RUNTIME_TOKEN
-          "$UV_PROJECT_ENVIRONMENT/bin/python" docker/python_release.py receipt \
-            --allocation "$RUNNER_TEMP/allocation.json" --allocation-sha256 "$ALLOCATION_SHA256" \
-            --metadata "$RUNNER_TEMP/native-metadata.json" --build-evidence "$RUNNER_TEMP/build-tool.json" \
-            --job-id "$job_id" --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --output "$RUNNER_TEMP/h02-dist/python-build-receipt.json"
-      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+          "$RUNNER_TEMP/native/bin/python" -I .github/scripts/release_receipt.py \
+            "$RUNNER_TEMP/allocation.json" "$RUNNER_TEMP/native-metadata.json" \
+            "$RUNNER_TEMP/h02-dist/python-build-receipt.json"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-path: ${{ runner.temp }}/h02-dist/*
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: upload
         with:
           name: h02-python-${{ github.run_id }}-${{ github.run_attempt }}
@@ -220,7 +215,8 @@ jobs:
   release-publication:
     needs: [required, release-allocation, release-builder]
     if: >-
-      always() && needs.required.result == 'success' && needs.release-allocation.result == 'success' &&
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.required.result == 'success' && needs.release-allocation.result == 'success' &&
       (needs.release-builder.result == 'success' ||
       (needs.release-builder.result == 'skipped' && needs.release-allocation.outputs.build-required == 'false'))
     permissions:

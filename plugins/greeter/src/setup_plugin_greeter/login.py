@@ -1,4 +1,4 @@
-"""Apply a confirmed graphical login with service and boot recovery."""
+"""Apply and verify a confirmed graphical login change."""
 
 from __future__ import annotations
 
@@ -9,20 +9,18 @@ import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
+from setup_plugin_linux.posix.account_identity import TargetUser
+from setup_plugin_linux.posix.identity import validate_user_path
 from setup_system_debian_platform.system_facts import SystemSnapshot
-from setup_system_sdk.adapters.posix.account_identity import TargetUser
-from setup_system_sdk.adapters.posix.identity import validate_user_path
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+
+from setup_system.sdk.processes import ThreadIO
 
 from .login_boot import manager_enabled
 from .login_files import (
     DesktopPaths,
     LoginFiles,
-    LoginFileState,
-    LoginReceipt,
 )
 from .login_plan import default_target, plan_login
-from .login_recovery import LoginRecovery
 from .models import DesktopPlan, LoginConsent
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -34,11 +32,11 @@ def _require_root() -> None:
 
 
 class DesktopSystem:
-    """Apply a checked login plan with bounded backup and conflict handling."""
+    """Apply a checked plan to protected configuration and service state."""
 
     def __init__(
         self,
-        io: WorkerThreadIO,
+        io: ThreadIO,
         root: Path,
         *,
         paths: DesktopPaths | None = None,
@@ -99,9 +97,8 @@ class DesktopSystem:
         if (
             already_enabled != plan.consent.manager_enabled
             or default_target(self._command) != plan.previous_target
-            or self.files.fingerprint(self.paths.receipt) != plan.receipt_observed
         ):
-            raise ValueError("Display manager, target or receipt changed after planning")
+            raise ValueError("Display manager or boot target changed after planning")
         for item in plan.files:
             digest = self.files.fingerprint(item.path)
             current_mode = None if digest is None else stat.S_IMODE(item.path.lstat().st_mode)
@@ -127,14 +124,13 @@ class DesktopSystem:
         )
         if not changed and already_enabled and plan.previous_target == "graphical.target":
             return False
-        recovery = LoginRecovery(self.files, plan.previous_target, already_enabled)
-        enabled = False
-        default_changed = False
         try:
             for item in plan.files:
-                recovery.publish(
-                    item.path, item.content, item.mode, item.observed, item.observed_mode
-                )
+                digest = self.files.fingerprint(item.path)
+                current_mode = None if digest is None else stat.S_IMODE(item.path.lstat().st_mode)
+                if (digest, current_mode) != (item.observed, item.observed_mode):
+                    raise ValueError(f"Desktop file changed before publication: {item.path}")
+                self.files.write(item.path, item.content, item.mode)
             if changed:
                 self._command(
                     [
@@ -146,7 +142,6 @@ class DesktopSystem:
                     ]
                 )
             if not manager_enabled(self.files):
-                enabled = True
                 self._command(
                     [
                         "/usr/bin/systemctl",
@@ -160,7 +155,6 @@ class DesktopSystem:
             if default_target(self._command) != plan.previous_target:
                 raise ValueError("System boot target changed after consent")
             if plan.previous_target != "graphical.target":
-                default_changed = True
                 self._command(
                     [
                         "/usr/bin/systemctl",
@@ -171,72 +165,8 @@ class DesktopSystem:
                         "graphical.target",
                     ]
                 )
-            previous = self.files.receipt()
-            records = dict(previous.files) if previous is not None else {}
-            records.update(
-                {
-                    str(item.path): LoginFileState(
-                        sha256=hashlib.sha256(item.content).hexdigest(), mode=item.mode
-                    )
-                    for item in plan.files
-                }
-            )
-            receipt = LoginReceipt.model_validate(
-                {
-                    "schema": 1,
-                    "owner": "setupSystem",
-                    "files": records,
-                    "grub_sha256": previous.grub_sha256 if previous else None,
-                    "grub_inputs_sha256": previous.grub_inputs_sha256 if previous else None,
-                }
-            )
-            content = (receipt.model_dump_json(indent=2, by_alias=True) + "\n").encode()
-            receipt_mode = (
-                None
-                if plan.receipt_observed is None
-                else stat.S_IMODE(self.paths.receipt.stat().st_mode)
-            )
-            recovery.publish(
-                self.paths.receipt, content, 0o600, plan.receipt_observed, receipt_mode
-            )
-            if self.files.read(self.paths.receipt) != content:
-                raise RuntimeError("Login receipt readback failed")
-            recovery.checkpoint("complete")
             return True
-        except BaseException as error:
-            errors = recovery.restore()
-            commands: list[list[str]] = []
-            if default_changed:
-                current = None
-                try:
-                    current = self._command(
-                        ["/usr/bin/systemctl", "--system", "get-default"]
-                    ).stdout.strip()
-                except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                    errors.append(str(exc))
-                if current not in {plan.previous_target, "graphical.target"}:
-                    errors.append("System boot target changed during rollback")
-                if current == "graphical.target":
-                    commands.append(
-                        ["/usr/bin/systemctl", "--system", "set-default", plan.previous_target]
-                    )
-            if enabled:
-                try:
-                    if manager_enabled(self.files):
-                        commands.append(
-                            ["/usr/bin/systemctl", "--system", "disable", "greetd.service"]
-                        )
-                except (OSError, ValueError) as exc:
-                    errors.append(str(exc))
-            commands.append(["/usr/bin/systemctl", "--system", "daemon-reload"])
-            for arguments in commands:
-                try:
-                    self._command(arguments)
-                except (OSError, ValueError, subprocess.SubprocessError) as exc:
-                    errors.append(type(exc).__name__)
-            recovery.checkpoint("partial" if errors else "restored")
-            if errors:
-                raise RuntimeError(
-                    "Desktop stage failed; file recovery incomplete: " + ", ".join(errors)
-                ) from error
-            raise
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError(
+                "The graphical login change stopped. Inspect the configuration before reboot."
+            ) from error

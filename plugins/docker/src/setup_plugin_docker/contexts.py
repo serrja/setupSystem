@@ -1,24 +1,30 @@
 """Plan, create and retire Docker client contexts."""
 
+from __future__ import annotations
+
 from functools import partial
 
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.runtime.bindings import ActionCall, bounded
+from setup_plugin_linux.posix.commands import command
 
 from setup_plugin_docker import configuration
 from setup_plugin_docker.adapters.status import submitted
 from setup_plugin_docker.enums import DockerResource
 from setup_plugin_docker.mode import endpoint
 from setup_plugin_docker.models import Context, Settings
+from setup_system.sdk.plugins import (
+    ActionCall,
+    Outcome,
+    Plan,
+    Resource,
+    ResourceOwnership,
+    Result,
+    bounded,
+    run_sync,
+)
+from setup_system.sdk.processes import ThreadIO
 
 
-def context_host(io: WorkerThreadIO, name: str) -> str | None:
+def context_host(io: ThreadIO, name: str) -> str | None:
     rc, names = command(
         io, "/usr/bin/docker", "context", "ls", "--format", "{{.Name}}", capture=True
     )
@@ -92,7 +98,7 @@ async def verify_created(call: ActionCall[Settings, Context], plan: Plan) -> Res
 
 @bounded
 def removal_plan(call: ActionCall[Settings, configuration.RemoveContexts]) -> Plan:
-    return configuration.context_cleanup(call.io, call.holdings, partial(context_host, call.io))
+    return configuration.context_cleanup(call.io, call.inputs, partial(context_host, call.io))
 
 
 @bounded

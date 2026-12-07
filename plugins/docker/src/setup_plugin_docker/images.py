@@ -1,21 +1,28 @@
 """Remove and verify explicit dangling image digests."""
 
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceEffect, ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.runtime.bindings import ActionCall, bounded
+from __future__ import annotations
+
+from setup_plugin_linux.posix.commands import command
 
 from setup_plugin_docker.adapters.status import submitted
 from setup_plugin_docker.enums import DockerResource
 from setup_plugin_docker.mode import endpoint
 from setup_plugin_docker.models import Image, Settings
+from setup_system.sdk.plugins import (
+    ActionCall,
+    Outcome,
+    Plan,
+    Resource,
+    ResourceEffect,
+    ResourceOwnership,
+    Result,
+    bounded,
+    run_sync,
+)
+from setup_system.sdk.processes import ThreadIO
 
 
-def unused_images(io: WorkerThreadIO, settings: Settings) -> list[str]:
+def unused_images(io: ThreadIO, settings: Settings) -> list[str] | None:
     rc, images = command(
         io,
         "/usr/bin/docker",
@@ -31,13 +38,14 @@ def unused_images(io: WorkerThreadIO, settings: Settings) -> list[str]:
     )
     if rc:
         raise ValueError("Cannot inspect unused images on the selected Docker daemon")
-    return sorted(set(images.splitlines()))
+    return sorted(set(images.splitlines())) or None
 
 
 @bounded
 def prune_plan(call: ActionCall[Settings, Image]) -> Plan:
     settings, inputs = call.settings, call.inputs
-    if inputs.digest not in unused_images(call.io, settings):
+    rows = unused_images(call.io, settings)
+    if rows is None or inputs.digest not in rows:
         return Plan(outcome=Outcome.BLOCKED, summary="The image is no longer dangling")
     rc, containers = command(
         call.io,

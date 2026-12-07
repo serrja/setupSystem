@@ -1,24 +1,31 @@
 """Compose the installed handlers and their public action contracts."""
 
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.lifecycle import LifecycleAction
-from setup_system_sdk.contracts.enums.operation import ActionMode
-from setup_system_sdk.contracts.enums.permissions import Permission
-from setup_system_sdk.contracts.manifests import Action, Requirement
-from setup_system_sdk.runtime.bindings import local_action
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.registry import ActionDefinition, PluginDefinition
+from __future__ import annotations
 
 from setup_plugin_gh import actions as handlers
 from setup_plugin_gh.actions import Account, PluginActions, SignIn
 from setup_plugin_gh.enums import AccountAction
 from setup_plugin_gh.models import Settings
+from setup_system.sdk.access import Permission
+from setup_system.sdk.plugins import (
+    Action,
+    ActionDefinition,
+    ActionMode,
+    Inputs,
+    LifecycleAction,
+    PluginContext,
+    PluginDefinition,
+    Requirement,
+    local_action,
+)
+from setup_system.sdk.system import PackageSelection
 
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
-    """Bind action services to this worker request."""
+    """Bind action services to the current extension context."""
     services = PluginActions(context)
     return PluginDefinition(
+        name="GitHub CLI",
         settings_model=Settings,
         services=services,
         actions=(
@@ -28,7 +35,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Check Git",
                     mode=ActionMode.READ_ONLY,
                     step_key="check",
-                    contract_version="2",
                 ),
                 Inputs,
                 services.plan,
@@ -40,7 +46,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Account status",
                     mode=ActionMode.READ_ONLY,
                     step_key="status",
-                    contract_version="2",
                     page="accounts",
                     permissions=[Permission.ACCOUNT_STATUS],
                 ),
@@ -54,7 +59,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Sign in",
                     mode=ActionMode.MUTATION,
                     step_key="login",
-                    contract_version="2",
                     page="accounts",
                     target="login",
                     permissions=[Permission.ACCOUNT_STATUS, Permission.NATIVE_TERMINAL],
@@ -75,7 +79,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Sign out",
                     mode=ActionMode.MUTATION,
                     step_key="logout",
-                    contract_version="2",
                     page="accounts",
                     target="logout",
                     permissions=[Permission.ACCOUNT_STATUS],
@@ -92,10 +95,9 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Install",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     target="install",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
                 Inputs,
@@ -108,10 +110,9 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Update",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     target="update",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
                 Inputs,
@@ -124,14 +125,13 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     label="Uninstall",
                     mode=ActionMode.MUTATION,
                     step_key="packages",
-                    contract_version="2",
                     cleanup_phase="program",
                     target="uninstall",
                     permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages", version=">=2,<3"),),
+                    requires=(Requirement(id="system.packages"),),
                     delegate="system.packages",
                 ),
-                Inputs,
+                PackageSelection,
                 services.plan,
                 services.verify,
             ),

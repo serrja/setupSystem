@@ -1,16 +1,15 @@
 """Plan and verify access to the selected registry's credential store."""
 
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.posix.commands import command
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.runtime.bindings import ActionCall, bounded
+from __future__ import annotations
+
+from setup_plugin_linux.posix.commands import command
 
 from setup_plugin_docker import registry
 from setup_plugin_docker.adapters.status import submitted
 from setup_plugin_docker.enums import CredentialState
 from setup_plugin_docker.models import Settings
 from setup_plugin_docker.registry import Registry
+from setup_system.sdk.plugins import ActionCall, Outcome, Plan, Result, bounded, run_sync
 
 
 @bounded

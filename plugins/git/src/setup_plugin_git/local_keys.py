@@ -1,5 +1,7 @@
 """Create an encrypted OpenSSH identity through the native graphical passphrase prompt."""
 
+from __future__ import annotations
+
 import hashlib
 import os
 import re
@@ -8,27 +10,22 @@ import subprocess
 from pathlib import Path
 
 from pydantic import Field
-from setup_system_sdk.adapters.posix.environment import session_environment
-from setup_system_sdk.adapters.posix.system_paths import protected
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.enums.resources import ResourceOwnership
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.contracts.resources import Resource
-from setup_system_sdk.operations.files import retirement_checkpoint as checkpoint
-from setup_system_sdk.operations.files.file_publication import move_new
-from setup_system_sdk.operations.files.recorded_tree import CLAIM_DIRECTORY, Entry, remove_recorded
-from setup_system_sdk.operations.files.user_storage import (
-    FileSnapshot,
+from setup_plugin_linux.files.file_publication import move_new
+from setup_plugin_linux.files.recorded_tree import Entry, record_tree, remove_recorded
+from setup_plugin_linux.files.user_storage import (
     checked_directory,
     inside_home,
     private_directory,
     safe_file,
 )
+from setup_plugin_linux.posix.environment import session_environment
+from setup_plugin_linux.posix.system_paths import protected
 
 from setup_plugin_git.enums import GitResource
 from setup_plugin_git.keys import public_material
+from setup_system.sdk.paths import PathService
+from setup_system.sdk.plugins import Inputs, Outcome, Plan, Resource, ResourceOwnership, Result
+from setup_system.sdk.processes import ThreadIO
 
 ASKPASS = Path("/usr/lib/openssh/gnome-ssh-askpass")
 KEYGEN = "/usr/bin/ssh-keygen"
@@ -46,16 +43,16 @@ class Generate(Inputs):
     )
 
 
-class RemoveLocal(Inputs):
-    """Remove unchanged key pairs recorded as created by this plugin."""
+class RemoveLocal(Generate):
+    """Select the exact local key directory to remove."""
 
 
 def directory() -> Path:
-    return checked_directory(inside_home(Path.home() / ".ssh/setup-system"))
+    return checked_directory(inside_home(PathService().current_user().home / ".ssh/setup-system"))
 
 
-def native_dialog(io: WorkerThreadIO) -> bool:
-    env = session_environment(io.processes.session_fields)
+def native_dialog(io: ThreadIO) -> bool:
+    env = session_environment(())
     if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")) or not os.access(ASKPASS, os.X_OK):
         return False
     protected(ASKPASS, directory=False)
@@ -76,7 +73,7 @@ def template(path: Path) -> list[Resource]:
     ]
 
 
-def observed(io: WorkerThreadIO, path: Path, rows: list[Resource]) -> list[Resource]:
+def observed(io: ThreadIO, path: Path, rows: list[Resource]) -> list[Resource]:
     checked_directory(path)
     if stat.S_IMODE(path.stat().st_mode) != 0o700 or set(path.iterdir()) != {
         path / KEY,
@@ -94,7 +91,7 @@ def observed(io: WorkerThreadIO, path: Path, rows: list[Resource]) -> list[Resou
     ]
 
 
-def key_entry(io: WorkerThreadIO, target: Path, permissions: int | None) -> tuple[str, Entry]:
+def key_entry(io: ThreadIO, target: Path, permissions: int | None) -> tuple[str, Entry]:
     safe_file(target, os.getuid())
     info = target.lstat()
     if stat.S_IMODE(info.st_mode) != permissions or info.st_size > 16384:
@@ -123,30 +120,6 @@ def key_entry(io: WorkerThreadIO, target: Path, permissions: int | None) -> tupl
     return digest, (info.st_dev, info.st_ino, info.st_mode, digest.rsplit(" ", 1)[-1])
 
 
-def held_pairs(holdings: tuple[Resource, ...]) -> dict[Path, list[Resource]]:
-    groups: dict[Path, list[Resource]] = {}
-    for row in holdings:
-        if (
-            row.kind not in KINDS.values()
-            or row.ownership != ResourceOwnership.CREATED
-            or not row.cleanup
-        ):
-            continue
-        target = Path(row.identity)
-        if (
-            target.parent.parent != directory()
-            or KINDS.get(target.name) != row.kind
-            or not re.fullmatch(r"[a-z][a-z0-9_-]{0,47}", target.parent.name)
-        ):
-            raise ValueError("Unrecognized SSH key ownership record")
-        groups.setdefault(target.parent, []).append(row)
-    if any(
-        len(rows) != 2 or {r.kind for r in rows} != set(KINDS.values()) for rows in groups.values()
-    ):
-        raise ValueError("Incomplete SSH key ownership record")
-    return groups
-
-
 def staging(path: Path) -> Path:
     return path.with_name(".generate-" + path.name)
 
@@ -159,18 +132,11 @@ def interrupted(path: Path) -> str:
     )
 
 
-def generate_plan(io: WorkerThreadIO, holdings: tuple[Resource, ...], request: Generate) -> Plan:
+def generate_plan(io: ThreadIO, request: Generate) -> Plan:
     path = directory() / request.name
     if os.path.lexists(staging(path)):
         return Plan(outcome=Outcome.NEEDS_USER_ACTION, summary=interrupted(path))
-    if checkpoint.pending(path) or os.path.lexists(path / MARKER):
-        return Plan(outcome=Outcome.BLOCKED, summary="Finish the interrupted key removal first")
     if os.path.lexists(path):
-        held = held_pairs(holdings).get(path)
-        if held and observed(io, path, held) == [
-            r.model_copy(update={"verified": True}) for r in held
-        ]:
-            return Plan(outcome=Outcome.NO_CHANGES, summary="The managed key pair is present")
         return Plan(
             outcome=Outcome.BLOCKED, summary="The key name is already in use. Choose a new name."
         )
@@ -193,11 +159,9 @@ def generate_plan(io: WorkerThreadIO, holdings: tuple[Resource, ...], request: G
     )
 
 
-def generate(
-    io: WorkerThreadIO, holdings: tuple[Resource, ...], request: Generate, plan: Plan
-) -> Result:
+def generate(io: ThreadIO, request: Generate, plan: Plan) -> Result:
     path = directory() / request.name
-    if generate_plan(io, holdings, request) != plan or plan.outcome != Outcome.READY:
+    if generate_plan(io, request) != plan or plan.outcome != Outcome.READY:
         return Result(outcome=Outcome.BLOCKED, message="SSH key destination or prompt changed")
     stage = staging(path)
     with private_directory(path.parent) as parent:
@@ -208,7 +172,7 @@ def generate(
         os.fsync(parent)
     with private_directory(stage, create=False) as opened:
         created_dir = os.fstat(opened)
-        env = session_environment(io.processes.session_fields)
+        env = session_environment(())
         env.update(SSH_ASKPASS=str(ASKPASS), SSH_ASKPASS_REQUIRE="force")
         created = io.command(
             [KEYGEN, "-q", "-t", "ed25519", "-f", KEY, "-C", request.name],
@@ -248,10 +212,9 @@ def generate(
                 raise ValueError("Unexpected generated public key")
             os.fchmod(public.fileno(), 0o644)
         rows = observed(io, stage, plan.resources)
-        with checkpoint.allow_creation(path):
-            if not os.path.samestat(created_dir, stage.lstat()):
-                return Result(outcome=Outcome.UNKNOWN_OUTCOME, message=interrupted(path))
-            move_new(stage, path)
+        if not os.path.samestat(created_dir, stage.lstat()):
+            return Result(outcome=Outcome.UNKNOWN_OUTCOME, message=interrupted(path))
+        move_new(stage, path)
         if (
             not os.path.samestat(created_dir, path.lstat())
             or observed(io, path, plan.resources) != rows
@@ -264,15 +227,11 @@ def generate(
         )
 
 
-def verify_generation(io: WorkerThreadIO, request: Generate, plan: Plan) -> Result:
+def verify_generation(io: ThreadIO, request: Generate, plan: Plan) -> Result:
     path = directory() / request.name
     if os.path.lexists(staging(path)):
         return Result(outcome=Outcome.NEEDS_USER_ACTION, message=interrupted(path))
-    if (
-        not os.path.lexists(path)
-        and not checkpoint.pending(path)
-        and plan.resources == template(path)
-    ):
+    if not os.path.lexists(path) and plan.resources == template(path):
         return Result(
             outcome=Outcome.CANCELLED,
             message="Both confirmed destinations and the key staging directory are empty.",
@@ -299,132 +258,50 @@ def verify_generation(io: WorkerThreadIO, request: Generate, plan: Plan) -> Resu
     )
 
 
-class PairRetirement(Inputs):
-    directory: tuple[int, int]
-    files: dict[str, Entry]
-
-
-def retirement(io: WorkerThreadIO, path: Path, held: list[Resource]) -> PairRetirement | None:
-    """Bind durable file claims to the exact digests and modes in the resource ledger."""
-    if checkpoint.pending(path):
-        saved = checkpoint.load(path, MARKER)
-        checkpoint.check_target(path, saved)
-        record = PairRetirement.model_validate_json(saved.payload)
-        identity = saved.directory
-    elif not os.path.lexists(path):
-        return None
-    else:
-        marker = path / MARKER
-        with private_directory(path, create=False) as parent:
-            info = os.fstat(parent)
-            if stat.S_IMODE(info.st_mode) != 0o700:
-                raise ValueError("SSH key directory permissions changed")
-            identity = info.st_dev, info.st_ino
-            if os.path.lexists(marker):
-                if set(os.listdir(parent)) - {*KINDS, MARKER, CLAIM_DIRECTORY}:
-                    raise ValueError("An unrecorded file appeared in the SSH key directory")
-                receipt = FileSnapshot.read(parent, MARKER, limit=8192)
-                record = PairRetirement.model_validate_json(receipt.data)
-                for row in held:
-                    name = Path(row.identity).name
-                    if os.path.lexists(path / name) and key_entry(io, path / name, row.permissions)[
-                        1
-                    ] != record.files.get(name):
-                        raise ValueError("SSH key changed during retirement")
-            else:
-                if set(os.listdir(parent)) != KINDS.keys():
-                    raise ValueError("Unexpected entries in the SSH key directory")
-                files = {}
-                for row in held:
-                    name = Path(row.identity).name
-                    digest, entry = key_entry(io, path / name, row.permissions)
-                    if digest != row.after:
-                        raise ValueError("A local key changed")
-                    files[name] = entry
-                record = PairRetirement(directory=identity, files=files)
-    if record.directory != identity or record.files.keys() != KINDS.keys():
-        raise ValueError("SSH key removal has different file or directory identities")
-    for row in held:
-        entry = record.files[Path(row.identity).name]
-        if (
-            not row.after
-            or not stat.S_ISREG(entry[2])
-            or stat.S_IMODE(entry[2]) != row.permissions
-            or entry[3] != row.after.rsplit(" ", 1)[-1]
-        ):
-            raise ValueError("SSH key removal differs from the verified ledger entry")
-    return record
-
-
-def removal_plan(io: WorkerThreadIO, holdings: tuple[Resource, ...]) -> Plan:
-    rows: list[Resource] = []
-    for path, held in sorted(held_pairs(holdings).items()):
-        try:
-            record = retirement(io, path, held)
-        except (OSError, ValueError):
-            return Plan(
-                outcome=Outcome.BLOCKED,
-                summary="Review the changed SSH key or its retirement receipt.",
-            )
-        if record is None:
-            continue
-        rows.extend(
-            previous.model_copy(
+def removal_plan(io: ThreadIO, request: RemoveLocal) -> Plan:
+    path = directory() / request.name
+    if not os.path.lexists(path):
+        return Plan(outcome=Outcome.NO_CHANGES, summary="The selected key pair is absent")
+    rows = observed(io, path, template(path))
+    return Plan(
+        summary=f"Delete the reviewed OpenSSH key pair in {path}",
+        resources=[
+            row.model_copy(
                 update={
                     "effect": "remove",
-                    "before": previous.after,
+                    "before": row.after,
                     "after": None,
                     "verified": False,
+                    "ownership": ResourceOwnership.PREEXISTING,
+                    "cleanup": False,
                 }
             )
-            for previous in held
-        )
-    return Plan(
-        outcome=Outcome.READY if rows else Outcome.NO_CHANGES,
-        summary="Delete the reviewed local SSH key pairs",
-        resources=sorted(rows, key=lambda row: row.identity),
-        warnings=[
-            "This permanently removes these private keys and may interrupt access on other hosts."
-        ]
-        if rows
-        else [],
+            for row in rows
+        ],
+        warnings=["This permanently removes the selected key pair and can interrupt SSH access."],
     )
 
 
 def removed(plan: Plan) -> bool:
-    directories = {Path(row.identity).parent for row in plan.resources}
-    return all(not os.path.lexists(path) and not checkpoint.pending(path) for path in directories)
+    return all(not os.path.lexists(Path(row.identity).parent) for row in plan.resources)
 
 
-def remove(io: WorkerThreadIO, holdings: tuple[Resource, ...], plan: Plan) -> Result:
-    if plan != removal_plan(io, holdings) or plan.outcome != Outcome.READY:
-        return Result(outcome=Outcome.BLOCKED, message="Local SSH keys changed. Preview again.")
-    done: list[Resource] = []
-    for path, held in sorted(held_pairs(holdings).items()):
-        selected = [row for row in plan.resources if Path(row.identity).parent == path]
-        if not selected:
-            continue
-        record = retirement(io, path, held)
-        if not record:
-            return Result(
-                outcome=Outcome.PARTIAL,
-                message="Review the missing SSH key receipt",
-                resources=done,
-            )
-        payload = record.model_dump_json().encode()
-        if not checkpoint.pending(path):
-            marker = path / MARKER
-            if not os.path.lexists(marker):
-                checkpoint.publish(path, MARKER, payload, path.parent)
-            if retirement(io, path, held) != record:
-                return Result(
-                    outcome=Outcome.PARTIAL,
-                    message="SSH key removal receipt changed",
-                    resources=done,
-                )
-            remove_recorded(path, record.files, marker)
-        checkpoint.finish(path, MARKER, payload)
-        done.extend(row.model_copy(update={"verified": True}) for row in selected)
-    return Result(
-        outcome=Outcome.CHANGED, message="Removed the reviewed local key files", resources=done
+def remove(io: ThreadIO, request: RemoveLocal, plan: Plan) -> Result:
+    if plan != removal_plan(io, request) or plan.outcome != Outcome.READY:
+        return Result(outcome=Outcome.BLOCKED, message="The local key pair changed. Preview again.")
+    path = directory() / request.name
+    reviewed = {Path(row.identity).name: row for row in plan.resources}
+    records = record_tree(path)
+    if records.keys() != reviewed.keys() or any(
+        item[3] != (reviewed[name].before or "").rsplit(" ", 1)[-1]
+        or stat.S_IMODE(item[2]) != reviewed[name].permissions
+        for name, item in records.items()
+    ):
+        raise ValueError("The reviewed key files changed")
+    remove_recorded(path, records)
+    path.rmdir()
+    return Result.observed(
+        outcome=Outcome.CHANGED,
+        message="Removed the reviewed local key files",
+        resources=plan.resources,
     )

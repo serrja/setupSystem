@@ -1,21 +1,10 @@
 """Manage Git author identities and owned SSH keys."""
 
-import json
+from __future__ import annotations
+
 from collections.abc import Callable
-from dataclasses import dataclass
 from importlib.resources import files as package_files
 from pathlib import Path
-
-from setup_system_sdk.adapters.blocking import run_sync
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
-from setup_system_sdk.configuration.settings import PluginSettings
-from setup_system_sdk.contracts.common import Inputs
-from setup_system_sdk.contracts.enums.operation import Outcome
-from setup_system_sdk.contracts.operations import Plan, Result
-from setup_system_sdk.operations.files.receipt_repository import load_operation
-from setup_system_sdk.runtime.bindings import ActionCall, bounded
-from setup_system_sdk.runtime.context import PluginContext
-from setup_system_sdk.runtime.services import ActionServices
 
 from setup_plugin_git import keys, local_keys
 from setup_plugin_git.identities import (
@@ -32,29 +21,31 @@ from setup_plugin_git.identities import (
     verified_identity,
 )
 from setup_plugin_git.models import CleanupKeys, Settings
+from setup_system.sdk.plugins import (
+    ActionCall,
+    ActionServices,
+    Inputs,
+    Outcome,
+    Plan,
+    Result,
+    bounded,
+)
+from setup_system.sdk.processes import ThreadIO
 
 
 class PluginActions(ActionServices):
     package_folder = Path(str(package_files("setup_plugin_git").joinpath("resources")))
     executable = "/usr/bin/git"
 
-    async def choices(
-        self,
-        provider: str,
-        query: str,
-        settings: PluginSettings,
-        context: PluginContext | None = None,
-    ) -> list[str]:
-        if provider != "retired-packages":
-            return []
-        raw = await run_sync((self.package_folder / "apt.json").read_bytes)
-        return [name for name in json.loads(raw).get("retired_names", []) if query in name]
 
-
-@dataclass(frozen=True)
 class IdentityFiles[I: Inputs]:
-    edits: Callable[[WorkerThreadIO, I], list[Edit]]
-    verify_identity: Callable[[WorkerThreadIO, I], bool] | None = None
+    def __init__(
+        self,
+        edits: Callable[[ThreadIO, I], list[Edit]],
+        verify_identity: Callable[[ThreadIO, I], bool] | None = None,
+    ) -> None:
+        self.edits = edits
+        self.verify_identity = verify_identity
 
     @bounded
     def plan(self, call: ActionCall[Settings, I]) -> Plan:
@@ -71,13 +62,11 @@ class IdentityFiles[I: Inputs]:
         edits = self.edits(call.io, call.inputs)
         if [edit.resource() for edit in edits] != list(plan.resources):
             return Result(outcome=Outcome.BLOCKED, message="Git files changed after confirmation")
-        backup = publish(edits)
+        publish(edits)
         return Result(
             outcome=Outcome.CHANGED,
             message="Identity published",
             resources=plan.resources,
-            recovery_id=backup.name,
-            recovery_digest=load_operation(backup).publication_digest(),
         )
 
     @bounded
@@ -109,12 +98,12 @@ def host_guard(settings: Settings, host: str) -> Plan | None:
 
 @bounded
 def generate_plan(call: ActionCall[Settings, local_keys.Generate]) -> Plan:
-    return local_keys.generate_plan(call.io, call.holdings, call.inputs)
+    return local_keys.generate_plan(call.io, call.inputs)
 
 
 @bounded
 def generate(call: ActionCall[Settings, local_keys.Generate], plan: Plan) -> Result:
-    return local_keys.generate(call.io, call.holdings, call.inputs, plan)
+    return local_keys.generate(call.io, call.inputs, plan)
 
 
 @bounded
@@ -124,12 +113,12 @@ def verify_generate(call: ActionCall[Settings, local_keys.Generate], plan: Plan)
 
 @bounded
 def remove_files_plan(call: ActionCall[Settings, local_keys.RemoveLocal]) -> Plan:
-    return local_keys.removal_plan(call.io, call.holdings)
+    return local_keys.removal_plan(call.io, call.inputs)
 
 
 @bounded
 def remove_files(call: ActionCall[Settings, local_keys.RemoveLocal], plan: Plan) -> Result:
-    return local_keys.remove(call.io, call.holdings, plan)
+    return local_keys.remove(call.io, call.inputs, plan)
 
 
 @bounded
@@ -158,9 +147,7 @@ def verify_upload(call: ActionCall[Settings, keys.Upload], plan: Plan) -> Result
 
 @bounded
 def revoke_plan(call: ActionCall[Settings, keys.Revoke]) -> Plan:
-    return host_guard(call.settings, call.inputs.host) or keys.plan_revoke(
-        call.io, call.holdings, call.inputs
-    )
+    return host_guard(call.settings, call.inputs.host) or keys.plan_revoke(call.io, call.inputs)
 
 
 @bounded
@@ -180,14 +167,16 @@ def probe_plan(call: ActionCall[Settings, keys.Probe]) -> Plan:
 
 @bounded
 def cleanup_plan(call: ActionCall[Settings, CleanupKeys]) -> Plan:
-    return keys.cleanup_plan(call.io, call.holdings, {"github.com", call.settings.enterprise_host})
+    return keys.cleanup_plan(
+        call.io, call.inputs.keys, {"github.com", call.settings.enterprise_host}
+    )
 
 
 @bounded
 def cleanup(call: ActionCall[Settings, CleanupKeys], plan: Plan) -> Result:
-    return keys.cleanup(call.io, call.holdings, plan)
+    return keys.cleanup(call.io, call.inputs.keys, plan)
 
 
 @bounded
 def verify_cleanup(call: ActionCall[Settings, CleanupKeys], plan: Plan) -> Result:
-    return keys.cleanup(call.io, call.holdings, plan, readback=True)
+    return keys.cleanup(call.io, call.inputs.keys, plan, readback=True)

@@ -1,19 +1,21 @@
 """Locate runtime resources and verify the installed Debian program before become."""
 
+from __future__ import annotations
+
 import os
 import re
-import stat
 import subprocess
 from pathlib import Path
 
-from setup_system_sdk.adapters.posix.system_paths import protected
-from setup_system_sdk.adapters.worker_thread import WorkerThreadIO
+from setup_plugin_linux.posix.system_paths import protected
+
+from setup_system.sdk.processes import ThreadIO
 
 PACKAGE = "setup-system"
 INSTALLED = Path("/usr/lib") / PACKAGE
 RUNTIME_STATE = Path("/var/lib/setup-system")
-NATIVE_PYTHON = RUNTIME_STATE / "active/native/bin/python"
-NATIVE_ANSIBLE = RUNTIME_STATE / "active/native/bin/ansible-playbook"
+NATIVE_PYTHON = RUNTIME_STATE / "python/bin/python"
+NATIVE_ANSIBLE = RUNTIME_STATE / "python/bin/ansible-playbook"
 GUIDES = Path("/usr/share/doc") / PACKAGE / "docs"
 
 
@@ -21,7 +23,7 @@ def resource_root() -> Path:
     return INSTALLED
 
 
-def _query(io: WorkerThreadIO, *args: str) -> str:
+def _query(io: ThreadIO, *args: str) -> str:
     try:
         return io.command(
             list(args),
@@ -35,7 +37,7 @@ def _query(io: WorkerThreadIO, *args: str) -> str:
 
 
 def _package_paths(
-    io: WorkerThreadIO,
+    io: ThreadIO,
 ) -> set[Path]:
     status = _query(io, "/usr/bin/dpkg-query", "-W", "-f=${Status}", PACKAGE)
     if status not in {"install ok installed", "hold ok installed"}:
@@ -45,7 +47,7 @@ def _package_paths(
     return {Path(name) for name in _query(io, "/usr/bin/dpkg-query", "-L", PACKAGE).splitlines()}
 
 
-def verify_installation(io: WorkerThreadIO, root: Path) -> None:
+def verify_installation(io: ThreadIO, root: Path) -> None:
     """Compare package-owned resources with dpkg inventory and permissions."""
     if root != INSTALLED:
         raise ValueError("System changes require the installed Debian package")
@@ -58,38 +60,17 @@ def verify_installation(io: WorkerThreadIO, root: Path) -> None:
             raise ValueError("Program resources differ from the Debian package inventory")
         for entry in actual:
             protected(entry, directory=entry.is_dir())
-    if not (root / "Makefile").is_file() or not all(
-        path.is_file()
-        for path in (
-            root / "runtime/source",
-            root / "runtime/host-amd64.txt",
-            root / "runtime/native-arm64.txt",
-        )
-    ):
-        raise ValueError("The installed Debian program is incomplete")
+    for directory in (RUNTIME_STATE, RUNTIME_STATE / "python", NATIVE_ANSIBLE.parent):
+        protected(directory)
     source = (root / "runtime/source").read_text().strip()
     if not re.fullmatch(r"[a-f0-9]{40}", source):
-        raise ValueError("The runtime source identity is invalid")
-    active = RUNTIME_STATE / "active"
-    pointer = active.lstat()
-    if not stat.S_ISLNK(pointer.st_mode) or pointer.st_uid != 0:
-        raise ValueError("The active runtime pointer is untrusted")
-    generation = active.resolve(strict=True)
-    if generation != RUNTIME_STATE / "runtimes" / source:
-        raise ValueError("The active runtime differs from the installed source")
-    for directory in (RUNTIME_STATE, RUNTIME_STATE / "runtimes", generation):
-        protected(directory)
-    ready = generation / "ready"
-    protected(ready, directory=False)
-    if ready.read_text().strip() != source:
-        raise ValueError("The native runtime is not prepared")
-    for executable in (generation / "host/bin/python", generation / "native/bin/python"):
-        if not executable.is_file() or not os.access(executable, os.X_OK):
-            raise ValueError("The private Python runtime is incomplete")
-    protected(generation / "native/bin/ansible-playbook", directory=False)
+        raise ValueError("Invalid installed source identity")
+    protected(NATIVE_ANSIBLE, directory=False)
+    if not NATIVE_PYTHON.is_file() or not os.access(NATIVE_PYTHON, os.X_OK):
+        raise ValueError("The Debian application environment is incomplete")
 
 
-def require_installed_resource(io: WorkerThreadIO, source: Path, relative: str) -> None:
+def require_installed_resource(io: ThreadIO, source: Path, relative: str) -> None:
     """Check the identity and complete package before a fixed privileged helper runs."""
     if (
         source != INSTALLED / relative

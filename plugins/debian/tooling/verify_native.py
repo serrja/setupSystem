@@ -1,70 +1,68 @@
-"""Inspect an assembled Debian archive in a private staging directory."""
+"""Inspect the offline Debian archive without running maintainer scripts."""
+
+from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import re
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
+from zipfile import ZipFile
+
+
+def sha(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def verify(archive: Path) -> None:
-    depends = subprocess.check_output(
-        ["dpkg-deb", "-f", str(archive), "Depends"], text=True
+    version = subprocess.check_output(
+        ["dpkg-deb", "-f", str(archive), "Version"], text=True
     ).strip()
-    if re.search(r"\b(?:python3-[a-z0-9-]+|ansible-core)\b", depends):
-        raise ValueError("Python libraries must be supplied by the locked uv runtimes")
     with tempfile.TemporaryDirectory() as stage:
         root = Path(stage)
         subprocess.run(["dpkg-deb", "--extract", str(archive), str(root)], check=True)
-        records = root / "etc/setup-system/executors"
-        if not (records / "debian.json").is_file():
-            raise ValueError("Missing package provider execution record")
         runtime = root / "usr/lib/setup-system"
-        runtime_assets = runtime / "runtime"
-        source = (runtime_assets / "source").read_text().strip()
+        assets = runtime / "runtime"
+        source = (assets / "source").read_text().strip()
         if not re.fullmatch(r"[a-f0-9]{40}", source):
-            raise ValueError("Invalid package runtime source")
+            raise ValueError("Invalid package source identity")
+        policy = tomllib.loads((runtime / "executors.toml").read_text())
+        if not policy.get("handlers") or not (runtime / "libexec/execute").is_file():
+            raise ValueError("Missing protected system action policy")
+        if any((runtime / "plugins").rglob("manifest.json")):
+            raise ValueError("A legacy plugin manifest was packaged")
         for arch in ("amd64", "arm64"):
-            uv = runtime_assets / "uv" / arch / "uv"
-            with uv.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            if (uv.parent / "uv.sha256").read_text() != f"{digest}  uv\n":
-                raise ValueError("Bundled uv digest differs from its package receipt")
-            wheels = {
-                hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in (runtime_assets / "wheelhouse" / arch).glob("*.whl")
-            }
-            for role in ("host", "native"):
-                requirements = (runtime_assets / f"{role}-{arch}.txt").read_text()
-                if not requirements.strip():
-                    raise ValueError("Empty locked runtime closure")
-                for line in requirements.splitlines():
-                    match = re.fullmatch(
-                        r"[a-z0-9][a-z0-9._-]*==[a-zA-Z0-9.+!-]+ --hash=sha256:([a-f0-9]{64})",
-                        line,
-                    )
-                    if not match or match.group(1) not in wheels:
-                        raise ValueError("Locked runtime wheel is missing or changed")
-        for recipe in (runtime / "plugins").glob("*/*/resources/*.yml"):
-            for relative in re.findall(
-                r"/usr/lib/setup-system/(plugins/[A-Za-z0-9_./-]+\.py)\b", recipe.read_text()
-            ):
-                if ".." in Path(relative).parts or not (runtime / relative).is_file():
-                    raise ValueError(f"Missing protected recipe executable in {recipe.name}")
-        for record in records.glob("*.json"):
-            entry = json.loads(record.read_bytes())
-            for name, expected in {
-                entry["launcher"]: entry["launcher_sha256"],
-                **entry["resources"],
-            }.items():
-                path = Path(name)
-                if not path.is_absolute() or ".." in path.parts:
-                    raise ValueError("Invalid execution path")
-                with root.joinpath(*path.parts[1:]).open("rb") as stream:
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-                        raise ValueError("Execution record differs from packaged contents")
+            uv = assets / "uv" / arch / "uv"
+            if (uv.parent / "uv.sha256").read_text() != f"{sha(uv)}  uv\n":
+                raise ValueError("Incorrect bundled uv checksum")
+            folder = assets / "wheelhouse" / arch
+            wheels = list(folder.glob("*.whl"))
+            requirements = (assets / f"environment-{arch}.txt").read_text().splitlines()
+            hashes = {line.partition(" --hash=sha256:")[2] for line in requirements}
+            if hashes != {sha(path) for path in wheels} or len(requirements) != len(wheels):
+                raise ValueError("Offline package hashes differ from the wheel inventory")
+            missing = [
+                name
+                for name in (
+                    "setup-system",
+                    "setup-system-plugin-linux",
+                    "setup-system-plugin-debian",
+                )
+                if not any(row.startswith(name + "==") for row in requirements)
+            ]
+            if missing:
+                raise ValueError(
+                    "Missing bundled host/provider distributions: " + ", ".join(missing)
+                )
+            with ZipFile(folder / f"setup_system-{version}-py3-none-any.whl") as wheel:
+                if not {
+                    "setup_system/sdk/__init__.py",
+                    "setup_system/ui/app.tcss",
+                } <= set(wheel.namelist()):
+                    raise ValueError("Host wheel is missing SDK or Textual styling")
 
 
 if __name__ == "__main__":

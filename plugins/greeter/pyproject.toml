@@ -8,7 +8,7 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "Graphical login and recovery"
 license = "MIT"
-dependencies = ["setup-system-debian-platform>=1,<2", "setup-system-desktop-theme>=1,<2", "setup-system-sdk>=4,<5"]
+dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system-debian-platform>=1,<2", "setup-system-desktop-theme>=1,<2", "setup-system>=0.7.0.dev0,<1"]
 
 [project.entry-points."setup_system.plugins"]
 greeter = "setup_plugin_greeter.definition:definition"
@@ -18,11 +18,3 @@ packages = ["src/setup_plugin_greeter"]
 
 [tool.hatch.build.targets.sdist]
 exclude = ["/theme"]
-
-[tool.setup-system.manifest]
-name = "Greeter"
-author = "serrja"
-source = "https://github.com/serrja/setupSystem"
-capabilities = ["login-manager"]
-dependencies = ["hyprland"]
-pages = []
