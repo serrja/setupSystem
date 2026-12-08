@@ -4,21 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 from importlib.resources import files
-from pathlib import Path, PurePosixPath
-from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
 
 from pydantic import SecretStr
 
 from setup_system.configuration import Settings
-from setup_system.infrastructure.downloader import DownloadRequest, WheelDownloader
-from setup_system.infrastructure.packages import WheelInstaller
+from setup_system.diagnostics import Redactor, present_error, secret_values
+from setup_system.infrastructure.paths.app_directories import plugin_paths
+from setup_system.infrastructure.processes.thread_bridge import ThreadBridge
 from setup_system.infrastructure.settings import SettingsStore
+from setup_system.runtime.access_service import AccessService
+from setup_system.runtime.extension_connection import ExtensionConnection
 from setup_system.runtime.registry import InstalledPlugin, Registry
 from setup_system.sdk.access import (
-    AccessService,
     Interaction,
     NativeAction,
     Permission,
@@ -33,9 +32,12 @@ from setup_system.sdk.application import (
     PluginInfo,
     Preview,
 )
-from setup_system.sdk.diagnostics import ActionError, Redactor, present_error, secret_values
+from setup_system.sdk.configuration import PluginSettings
+from setup_system.sdk.enums.setting_source import SettingSource
 from setup_system.sdk.environment import EnvironmentService
-from setup_system.sdk.paths import AppPaths, PathService, UserPaths
+from setup_system.sdk.errors.action import ActionError
+from setup_system.sdk.models.field_spec import FieldSpec
+from setup_system.sdk.paths import AppPaths, user_paths
 from setup_system.sdk.plugins import (
     Action,
     ActionMode,
@@ -52,8 +54,7 @@ from setup_system.sdk.plugins import (
     Values,
     form_schema,
 )
-from setup_system.sdk.processes import AsyncProcessRunner, ThreadIO
-from setup_system.sdk.settings import PluginSettings
+from setup_system.sdk.processes import ProcessRunner
 from setup_system.sdk.system import CapabilityRequest, DownloadPort
 
 
@@ -92,36 +93,53 @@ class _ProviderCalls:
         return step
 
 
+def _digest(settings: PluginSettings) -> str:
+    return hashlib.sha256(settings.model_dump_json().encode()).hexdigest()
+
+
+def _validate_readback(plan: Plan, result: Result) -> Result:
+    expected = {(row.kind, row.identity): row for row in plan.resources}
+    observations = {(row.kind, row.identity): row for row in result.resources}
+    if len(observations) != len(result.resources) or observations.keys() - expected.keys():
+        raise ValueError("The action observed resources outside the reviewed plan")
+    complete = result.outcome in {Outcome.COMPLETE, Outcome.CHANGED, Outcome.NO_CHANGES}
+    if complete and (
+        observations.keys() != expected.keys() or any(not row.verified for row in result.resources)
+    ):
+        return result.model_copy(
+            update={
+                "outcome": Outcome.PARTIAL,
+                "message": result.message + "\nReadback did not verify every reviewed resource.",
+            }
+        )
+    for key, row in observations.items():
+        if row.verified:
+            expected[key].validate_observation(row)
+    return result
+
+
 class Runtime:
     def __init__(
         self,
         *,
         settings: Settings,
         paths: AppPaths,
-        user: UserPaths,
-        environment: EnvironmentService,
-        runner: AsyncProcessRunner,
+        environment: EnvironmentService | None,
+        runner: ProcessRunner,
         downloads: DownloadPort,
-        downloader: WheelDownloader,
-        installer: WheelInstaller,
-        path_service: PathService,
+        connection: ExtensionConnection,
         registry: Registry,
     ) -> None:
         self.settings = settings
         self.paths = paths
-        self.user = user
         self.environment = environment
         self.runner = runner
         self.downloads = downloads
-        self.downloader = downloader
-        self.installer = installer
-        self.path_service = path_service
+        self.connection = connection
         self.registry = registry
-        self.secrets = secret_values(environment.for_process())
+        self.secrets = secret_values(environment.for_process()) if environment is not None else ()
         self._operation: Operation | None = None
         self._task: asyncio.Task[Result] | None = None
-        self._download: tuple[UUID, Path, str] | None = None
-        self._package_lock = asyncio.Lock()
 
     def context(
         self,
@@ -134,9 +152,9 @@ class Runtime:
     ) -> PluginContext:
         return PluginContext(
             plugin_id=plugin_id,
-            user=self.user,
-            paths=self.path_service.for_plugin(self.paths, plugin_id),
-            io=ThreadIO(
+            user=user_paths(),
+            paths=plugin_paths(self.paths, plugin_id),
+            io=ThreadBridge(
                 self.runner,
                 self.environment,
                 timeout=timeout,
@@ -150,7 +168,7 @@ class Runtime:
         )
 
     def _store(self, plugin_id: str) -> SettingsStore:
-        directory = self.path_service.for_plugin(self.paths, plugin_id).config_dir
+        directory = plugin_paths(self.paths, plugin_id).config_dir
         return SettingsStore(directory / "settings.toml")
 
     def _resolve(
@@ -186,6 +204,14 @@ class Runtime:
                 saved=saved,
                 effective=config.model_dump(mode="json"),
                 environment=environment,
+                sources={
+                    key: SettingSource.ENVIRONMENT
+                    if key in environment
+                    else SettingSource.SAVED
+                    if key in saved
+                    else SettingSource.DEFAULT
+                    for key in type(config).model_fields
+                },
             )
         except Exception as error:
             return PluginConfiguration(
@@ -193,7 +219,7 @@ class Runtime:
                 saved=saved,
                 effective={},
                 environment=frozenset(),
-                error=present_error(error, Redactor(secret_values(saved))).text,
+                error=present_error(error, Redactor(secret_values(saved))),
             )
 
     async def configuration(self, plugin_id: str) -> PluginConfiguration:
@@ -235,7 +261,7 @@ class Runtime:
                     version=plugin.candidate.version,
                     enabled=config.effective.get("enabled") is True,
                     actions=tuple(item.metadata for item in definition.registry.values()) or None,
-                    load_error=config.error,
+                    load_error=config.error.text if config.error is not None else None,
                 )
             )
         return (
@@ -261,7 +287,7 @@ class Runtime:
 
         return await asyncio.to_thread(read)
 
-    async def schema(self, plugin_id: str, action_id: str) -> Values:
+    async def schema(self, plugin_id: str, action_id: str) -> FieldSpec:
         plugin = self.registry.plugin(plugin_id)
         if plugin.definition is None:
             raise ValueError(plugin.error or "Extension is unavailable")
@@ -286,8 +312,16 @@ class Runtime:
         plugin = self.registry.plugin(plugin_id)
         saved = await asyncio.to_thread(self._store(plugin_id).load)
         settings, _ = await asyncio.to_thread(self._resolve, plugin, saved, overrides)
+        definition = plugin.definition
+        required = frozenset(
+            requirement.id
+            for action in (definition.registry.values() if definition is not None else ())
+            for requirement in action.metadata.requires
+        )
         context = self.context(
-            plugin_id, _ProviderCalls(self, frozenset(), set()), timeout=settings.timeout_seconds
+            plugin_id,
+            _ProviderCalls(self, required, await self._enabled()),
+            timeout=settings.timeout_seconds,
         )
         return await plugin.bind(context).services.choices(provider, query, settings, context)
 
@@ -320,12 +354,6 @@ class Runtime:
         )
         return plugin, config, handler.validate(request.inputs), context, enabled
 
-    @staticmethod
-    def _digest(settings: PluginSettings) -> str:
-        return hashlib.sha256(
-            json.dumps(settings.model_dump(mode="json"), sort_keys=True).encode()
-        ).hexdigest()
-
     async def inspect(self, plugin_id: str) -> Result:
         plugin = self.registry.plugin(plugin_id)
         definition = plugin.definition
@@ -357,7 +385,7 @@ class Runtime:
             plugin, settings, inputs, context, _ = await self._prepare(request)
             action = plugin.bind(context).registry[request.action_id]
             plan = await action.plan(settings, inputs, context)
-            return Preview(request=request, plan=plan, settings_digest=self._digest(settings))
+            return Preview(request=request, plan=plan, settings_digest=_digest(settings))
         except Exception as error:
             raise ActionError(present_error(error, Redactor(secrets))) from None
 
@@ -403,7 +431,7 @@ class Runtime:
             bound = plugin.bind(context)
             action = bound.registry[request.action_id]
             fresh = await action.plan(settings, inputs, context)
-            if fresh != preview.plan or self._digest(settings) != preview.settings_digest:
+            if fresh != preview.plan or _digest(settings) != preview.settings_digest:
                 raise ValueError(
                     "Inputs, settings or current system facts changed. Review a new preview."
                 )
@@ -412,7 +440,7 @@ class Runtime:
                 if Permission.ROOT in action.metadata.permissions
                 else None
             )
-            access = AccessService(backend, self.user)
+            access = AccessService(backend, user_paths())
             access.check(action.metadata.permissions, action.metadata.permissions)
             steps = fresh.steps
             if not steps and Permission.ROOT in action.metadata.permissions:
@@ -449,7 +477,7 @@ class Runtime:
                             operation_id=operation_id,
                             plugin_id=request.plugin_id,
                             action_id=request.action_id,
-                            user=self.user,
+                            user=user_paths(),
                             step=step,
                         ),
                         interaction,
@@ -477,34 +505,11 @@ class Runtime:
                 }:
                     return result
             observed = await action.observe(fresh, settings, inputs, context)
-            return self._validate_readback(fresh, observed)
+            return _validate_readback(fresh, observed)
         except asyncio.CancelledError:
             raise
         except Exception as error:
             raise ActionError(present_error(error, Redactor(secrets))) from None
-
-    @staticmethod
-    def _validate_readback(plan: Plan, result: Result) -> Result:
-        expected = {(row.kind, row.identity): row for row in plan.resources}
-        observations = {(row.kind, row.identity): row for row in result.resources}
-        if len(observations) != len(result.resources) or observations.keys() - expected.keys():
-            raise ValueError("The action observed resources outside the reviewed plan")
-        complete = result.outcome in {Outcome.COMPLETE, Outcome.CHANGED, Outcome.NO_CHANGES}
-        if complete and (
-            observations.keys() != expected.keys()
-            or any(not row.verified for row in result.resources)
-        ):
-            return result.model_copy(
-                update={
-                    "outcome": Outcome.PARTIAL,
-                    "message": result.message
-                    + "\nReadback did not verify every reviewed resource.",
-                }
-            )
-        for key, row in observations.items():
-            if row.verified:
-                expected[key].validate_observation(row)
-        return result
 
     def _finish(self, task: asyncio.Task[Result]) -> None:
         if not task.cancelled():
@@ -543,49 +548,13 @@ class Runtime:
         )
 
     async def download(self, source: str, sha256: str | None) -> Download:
-        async with self._package_lock:
-            filename = PurePosixPath(unquote(urlsplit(source).path)).name
-            result = await self.downloader.download(
-                DownloadRequest(
-                    url=source,
-                    filename=filename,
-                    expected_sha256=sha256,
-                )
-            )
-            if self._download is not None:
-                await asyncio.to_thread(self._discard, self._download[1])
-            token = uuid4()
-            self._download = token, result.path, result.sha256
-            return Download(
-                id=token, filename=filename, sha256=result.sha256, size_bytes=result.size_bytes
-            )
+        return await self.connection.download(source, sha256)
 
     async def connect(self, download_id: UUID) -> None:
-        async with self._package_lock:
-            if self._download is None or self._download[0] != download_id:
-                raise ValueError("Download a wheel for review first")
-            _, wheel, checksum = self._download
-
-            def check() -> None:
-                with wheel.open("rb") as stream:
-                    if hashlib.file_digest(stream, "sha256").hexdigest() != checksum:
-                        raise ValueError("The downloaded wheel changed after review")
-
-            await asyncio.to_thread(check)
-            await self.installer.connect(wheel)
-            await asyncio.to_thread(self._discard, wheel)
-            self._download = None
-
-    @staticmethod
-    def _discard(wheel: Path) -> None:
-        wheel.unlink(missing_ok=True)
-        wheel.parent.rmdir()
+        await self.connection.connect(download_id)
 
     async def close(self) -> None:
         if self._task is not None and self._operation is not None:
             self.cancel(self._operation.id)
             await asyncio.gather(self._task, return_exceptions=True)
-        async with self._package_lock:
-            if self._download is not None:
-                await asyncio.to_thread(self._discard, self._download[1])
-                self._download = None
+        await self.connection.close()

@@ -7,29 +7,29 @@ regional = ["timezone", "locale", "keyboard"]
 snap = ["install-apps", "update-apps", "remove-apps"]
 
 [implementation.debian]
-package = "setup_plugin_debian"
+package = "setup_system_plugin_debian"
 authorization_method = "sudo"
 
 [implementation.greeter]
-package = "setup_plugin_greeter"
+package = "setup_system_plugin_greeter"
 authorization_method = "sudo"
-entry_point = "setup_plugin_greeter.actions:apply_native"
+entry_point = "setup_system_plugin_greeter.actions:apply_native"
 interface = "action"
 
 [implementation.plymouth]
-package = "setup_plugin_plymouth"
+package = "setup_system_plugin_plymouth"
 authorization_method = "sudo"
-entry_point = "setup_plugin_plymouth.actions:apply_native_step"
+entry_point = "setup_system_plugin_plymouth.actions:apply_native_step"
 interface = "step"
 
 [implementation.regional]
-package = "setup_plugin_regional"
+package = "setup_system_plugin_regional"
 authorization_method = "sudo"
-entry_point = "setup_plugin_regional.actions:apply_native"
+entry_point = "setup_system_plugin_regional.actions:apply_native"
 interface = "action"
 
 [implementation.snap]
-package = "setup_plugin_snap"
+package = "setup_system_plugin_snap"
 authorization_method = "sudo"
-entry_point = "setup_plugin_snap.actions:apply_native"
+entry_point = "setup_system_plugin_snap.actions:apply_native"
 interface = "action"

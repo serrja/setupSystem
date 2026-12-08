@@ -11,8 +11,8 @@ license = "MIT"
 dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system>=0.7.0.dev0,<1", "pydantic>=2.10,<3", "cryptography>=43", "httpx>=0.27,<1"]
 
 [project.entry-points."setup_system.plugins"]
-git = "setup_plugin_git.definition:definition"
+git = "setup_system_plugin_git.definition:definition"
 
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/setup_plugin_git"]
+packages = ["setup_system_plugin_git"]

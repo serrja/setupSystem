@@ -8,9 +8,11 @@ import shutil
 import tarfile
 from pathlib import Path
 
+from setup_system_plugin_debian.configuration.defaults import GITHUB_RELEASE_HOSTS
+
 from setup_system.infrastructure.http import download_session
 from setup_system.sdk.plugins import Inputs
-from setup_system.sdk.system import GITHUB_RELEASE_HOSTS, DownloadPolicy
+from setup_system.sdk.system import DownloadPolicy
 
 VERSION = "0.12.15"
 ARCHIVES = {

@@ -1,6 +1,6 @@
 # 🧩 Greeter
 
-Greeter is a workstation extension for setupSystem. [Plugin help](src/setup_plugin_greeter/help.md)
+Greeter is a workstation extension for setupSystem. [Plugin help](setup_system_plugin_greeter/help.md)
 
 
 ## 🎨 Desktop theme contract

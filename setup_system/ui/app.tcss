@@ -11,3 +11,6 @@ ModalScreen { align: center middle; background: $background 80%; }
 .review-text { height: auto; max-height: 65%; }
 .dialog Button { margin-top: 1; }
 Button:focus, Select:focus, Input:focus { border: tall $accent; }
+
+#error-dialog { height: 90%; }
+#error-text { height: 1fr; min-height: 3; }

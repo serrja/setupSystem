@@ -11,7 +11,7 @@ license = "MIT"
 dependencies = ["setup-system>=0.7.0.dev0,<1", "pydantic>=2.10,<3"]
 
 [project.entry-points."setup_system.plugins"]
-chatgpt = "setup_plugin_chatgpt.definition:definition"
+chatgpt = "setup_system_plugin_chatgpt.definition:definition"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/setup_plugin_chatgpt"]
+packages = ["setup_system_plugin_chatgpt"]

@@ -6,7 +6,7 @@ from typing import Annotated
 
 from pydantic import Field
 
-from setup_system_desktop_theme.models import ContractModel
+from setup_system_desktop_theme.models.contract_model import ContractModel
 
 Color = Annotated[str, Field(pattern=r"^#[a-f0-9]{6}$")]
 

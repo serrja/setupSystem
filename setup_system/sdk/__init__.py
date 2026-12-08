@@ -2,6 +2,6 @@
 
 from __future__ import annotations
 
-PLUGIN_GROUP = "setup_system.plugins"
+from .entry_points import PLUGIN_GROUP
 
-__all__ = ["PLUGIN_GROUP"]
+__all__ = ("PLUGIN_GROUP",)

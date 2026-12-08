@@ -11,7 +11,7 @@ license = "MIT"
 dependencies = ["setup-system>=0.7.0.dev0,<1"]
 
 [project.entry-points."setup_system.plugins"]
-cleanup = "setup_plugin_cleanup.definition:definition"
+cleanup = "setup_system_plugin_cleanup.definition:definition"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/setup_plugin_cleanup"]
+packages = ["setup_system_plugin_cleanup"]

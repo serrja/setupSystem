@@ -24,4 +24,4 @@ Root-owned directories under `/var/lib/setup-system/boot/` hold administrator-re
 
 The isolated native gate exercises staging, readback, rollback and conflict handling on synthetic files. A Debian boot result requires the target exercise above. Debian documents the native [Plymouth controls](https://manpages.debian.org/trixie/plymouth/plymouth-set-default-theme.8.en.html) and [initramfs keymap option](https://manpages.debian.org/trixie/initramfs-tools-core/initramfs.conf.5.en.html).
 
-Open the extension’s **Help** tab for offline instructions. [Plymouth Help](../src/setup_plugin_plymouth/help.md)
+Open the extension’s **Help** tab for offline instructions. [Plymouth Help](../setup_system_plugin_plymouth/help.md)

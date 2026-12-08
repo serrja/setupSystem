@@ -12,9 +12,11 @@ from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Select, Static
 
+from setup_system.ui.bindings import CANCEL_BINDINGS, CLOSE_BINDINGS
+
 
 class Confirm(ModalScreen[bool]):
-    BINDINGS: ClassVar[list[BindingType]] = [("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[BindingType]] = CANCEL_BINDINGS
 
     def __init__(self, text: str, button: str) -> None:
         super().__init__()
@@ -37,7 +39,7 @@ class Confirm(ModalScreen[bool]):
 
 
 class Prompt(ModalScreen[str | None]):
-    BINDINGS: ClassVar[list[BindingType]] = [("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[BindingType]] = CANCEL_BINDINGS
 
     def __init__(self, label: str) -> None:
         super().__init__()
@@ -69,7 +71,7 @@ class Prompt(ModalScreen[str | None]):
 
 
 class SecretPrompt(ModalScreen[SecretStr | None]):
-    BINDINGS: ClassVar[list[BindingType]] = [("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[BindingType]] = CANCEL_BINDINGS
 
     def __init__(self, label: str) -> None:
         super().__init__()
@@ -120,7 +122,7 @@ class SecretPrompt(ModalScreen[SecretStr | None]):
 
 
 class Choose(ModalScreen[str | None]):
-    BINDINGS: ClassVar[list[BindingType]] = [("escape", "cancel", "Cancel")]
+    BINDINGS: ClassVar[list[BindingType]] = CANCEL_BINDINGS
 
     def __init__(self, label: str, options: list[tuple[str, str]]) -> None:
         super().__init__()
@@ -144,7 +146,7 @@ class Choose(ModalScreen[str | None]):
 
 
 class Notice(ModalScreen[None]):
-    BINDINGS: ClassVar[list[BindingType]] = [("escape", "close", "Close")]
+    BINDINGS: ClassVar[list[BindingType]] = CLOSE_BINDINGS
 
     def __init__(self, content: str) -> None:
         super().__init__()

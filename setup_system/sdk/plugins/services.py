@@ -10,18 +10,17 @@ from typing import ClassVar
 import anyio
 
 from setup_system.sdk._validation import Inputs
-from setup_system.sdk.plugins.context import PluginContext
-from setup_system.sdk.plugins.delegation import delegated_plan
-from setup_system.sdk.plugins.lifecycle import LifecycleAction
-from setup_system.sdk.plugins.outcomes import Outcome
-from setup_system.sdk.plugins.resource_types import (
+from setup_system.sdk.configuration import ExecutableSettings, PluginSettings
+from setup_system.sdk.enums import (
     FileResourceKind,
+    LifecycleAction,
+    Outcome,
     ResourceOwnership,
 )
-from setup_system.sdk.plugins.resources import Resource
-from setup_system.sdk.plugins.results import Plan, Result
+from setup_system.sdk.models import Plan, Resource, Result
+from setup_system.sdk.plugins.context import PluginContext
+from setup_system.sdk.plugins.delegation import delegated_plan
 from setup_system.sdk.processes.thread import ThreadIO
-from setup_system.sdk.settings import PluginSettings
 
 
 class ActionServices:
@@ -42,14 +41,19 @@ class ActionServices:
     async def inspect(
         self, settings: PluginSettings, context: PluginContext | None = None
     ) -> Result:
-        present = await anyio.to_thread.run_sync(os.access, self.executable, os.X_OK)
+        executable = (
+            str(settings.executable)
+            if isinstance(settings, ExecutableSettings)
+            else self.executable
+        )
+        present = await anyio.to_thread.run_sync(os.access, executable, os.X_OK)
         return Result(
             outcome=Outcome.NO_CHANGES,
             message="Program present" if present else "Program executable unavailable",
             resources=[
                 Resource(
                     kind=FileResourceKind.EXECUTABLE,
-                    identity=self.executable,
+                    identity=executable,
                     ownership=ResourceOwnership.PREEXISTING,
                 )
             ]
@@ -67,7 +71,12 @@ class ActionServices:
         if context and context.action and context.action.delegate:
             return await delegated_plan(action_id, inputs, context)
         if action_id == LifecycleAction.CHECK:
-            present = await anyio.to_thread.run_sync(os.access, self.executable, os.X_OK)
+            executable = (
+                str(settings.executable)
+                if isinstance(settings, ExecutableSettings)
+                else self.executable
+            )
+            present = await anyio.to_thread.run_sync(os.access, executable, os.X_OK)
             return Plan(
                 outcome=Outcome.NO_CHANGES if present else Outcome.BLOCKED,
                 summary="Program present" if present else "Program executable unavailable",

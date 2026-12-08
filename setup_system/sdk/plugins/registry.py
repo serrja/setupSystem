@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING
 
 from setup_system.sdk._permissions import Permission
 from setup_system.sdk._validation import Inputs, Values
+from setup_system.sdk.configuration import PluginSettings
+from setup_system.sdk.environment import PlatformFactory
+from setup_system.sdk.models import Action, Plan, Result, StepPlan
 from setup_system.sdk.plugins.context import PluginContext
-from setup_system.sdk.plugins.definitions import Action
-from setup_system.sdk.plugins.results import Plan, Result, StepPlan
 from setup_system.sdk.plugins.services import ActionServices
-from setup_system.sdk.settings import PluginSettings
 from setup_system.sdk.system.provider import Provider
 
 if TYPE_CHECKING:
@@ -68,9 +68,11 @@ class PluginDefinition:
         actions: tuple[ActionDefinition, ...] = (),
         capabilities: Mapping[str, CapabilityHandler] | None = None,
         authorization: AuthorizationBackend | None = None,
+        platform: PlatformFactory | None = None,
     ) -> None:
         self.name = name
         self.authorization = authorization
+        self.platform = platform
         self.settings_model = settings_model
         self.services = services
         registered = {handler.metadata.id: handler for handler in actions}

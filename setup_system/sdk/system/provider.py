@@ -8,8 +8,8 @@ from setup_system.sdk._validation import Values
 from setup_system.sdk.system.providers import CapabilityRequest
 
 if TYPE_CHECKING:
+    from setup_system.sdk.models import Result, StepPlan
     from setup_system.sdk.plugins.context import PluginContext
-    from setup_system.sdk.plugins.results import Result, StepPlan
 
 
 class Provider(Protocol):

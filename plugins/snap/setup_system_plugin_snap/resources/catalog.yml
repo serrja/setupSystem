@@ -1,0 +1,14 @@
+---
+- name: Apply the confirmed Snap catalog selection
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Check publisher identities and change the exact approved revisions
+      become: true
+      become_method: ansible.builtin.sudo
+      ansible.builtin.raw: >-
+        /usr/bin/printf %s '{{ setup_system_payload }}' |
+        /usr/bin/base64 --decode |
+        /var/lib/setup-system/python/bin/python -I -B -m setup_system_plugin_snap.adapters.entrypoint
+      changed_when: true

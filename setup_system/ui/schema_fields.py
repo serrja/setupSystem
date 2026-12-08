@@ -8,8 +8,10 @@ from textual.containers import Vertical
 from textual.message import Message
 from textual.widgets import Input, Select, SelectionList, Switch
 
+from setup_system.sdk.enums.editor_kind import EditorKind
+from setup_system.sdk.models.field_spec import FieldSpec
 from setup_system.sdk.plugins import Values
-from setup_system.ui.form_fields import Choices, FieldSpec, SaveSecret, ValueEditor
+from setup_system.ui.form_fields import Choices, SaveSecret, ValueEditor
 
 
 class SchemaForm(Vertical):
@@ -24,7 +26,7 @@ class SchemaForm(Vertical):
 
     def __init__(
         self,
-        schema: Values,
+        schema: FieldSpec,
         values: Values,
         choices: Choices | None = None,
         *,
@@ -33,12 +35,10 @@ class SchemaForm(Vertical):
     ) -> None:
         super().__init__()
         self.stored = {} if saved is None else dict(saved)
-        model = FieldSpec.model_validate(schema)
+        model = schema
         self.required = model.required
         self.fields = [
-            ValueEditor(
-                key, spec, values.get(key, spec.default), model.definitions, choices, save_secret
-            )
+            ValueEditor(key, spec, values.get(key, spec.default), choices, save_secret)
             for key, spec in sorted(model.properties.items(), key=lambda pair: pair[1].order)
         ]
 
@@ -56,21 +56,21 @@ class SchemaForm(Vertical):
             f.key: f.value()
             for f in self.fields
             if isinstance(f.control, (Input, Select, Switch))
-            and f.spec.type not in ("integer", "number")
+            and f.spec.type not in (EditorKind.INTEGER, EditorKind.NUMBER)
         }
         for field in self.fields:
-            dependencies = field.spec.ui.get("depends_on")
-            if (
-                isinstance(dependencies, list)
-                and dependencies
-                and field.spec.ui.get("choice_provider")
-            ):
+            dependencies = field.spec.ui.depends_on
+            if dependencies and field.spec.ui.choice_provider:
                 context = {k: current.get(k) for k in dependencies if isinstance(k, str)}
                 if context != field.choice_dependencies:
                     field.choice_dependencies = context
                     field.refresh_choices("")
             for key, attribute in (("visible_when", "display"), ("enabled_when", "disabled")):
-                conditions = field.spec.ui.get(key)
+                conditions = (
+                    field.spec.ui.visible_when
+                    if key == "visible_when"
+                    else field.spec.ui.enabled_when
+                )
                 if isinstance(conditions, dict) and conditions:
                     match = all(current.get(name) == value for name, value in conditions.items())
                     setattr(field, attribute, match if attribute == "display" else not match)

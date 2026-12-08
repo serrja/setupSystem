@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from setup_system.sdk._validation import Inputs
+from setup_system.sdk.enums import Outcome
+from setup_system.sdk.models import Plan
 from setup_system.sdk.plugins.context import PluginContext
-from setup_system.sdk.plugins.outcomes import Outcome
-from setup_system.sdk.plugins.results import Plan
 from setup_system.sdk.system.providers import CapabilityRequest
 
 

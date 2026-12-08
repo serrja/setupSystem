@@ -7,10 +7,11 @@ import stat
 import subprocess
 from pathlib import Path
 
-from setup_plugin_linux.posix.environment import session_environment
-from setup_plugin_linux.posix.system_paths import protected
+from setup_system_plugin_linux.posix.environment import session_environment
+from setup_system_plugin_linux.posix.system_paths import protected
 
 from setup_system.sdk.access import Permission
+from setup_system.sdk.paths import user_paths
 from setup_system.sdk.processes import ThreadIO
 
 PERMISSION = Permission.NATIVE_TERMINAL.value
@@ -59,7 +60,7 @@ def run_native(io: ThreadIO, argv: list[str], *, cwd: Path | None = None) -> int
         raise ValueError("The native working directory is unavailable")
     return io.command(
         [str(_FOOT), "--config=/dev/null", "--", *argv],
-        cwd=io.environment.user_paths.home if cwd is None else cwd,
+        cwd=user_paths().home if cwd is None else cwd,
         env=session_environment(()),
         stdin=subprocess.DEVNULL,
         private_stdout=True,

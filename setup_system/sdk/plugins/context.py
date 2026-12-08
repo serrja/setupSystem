@@ -6,9 +6,8 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
 from setup_system.sdk._validation import Values
+from setup_system.sdk.models import Action, StepPlan
 from setup_system.sdk.paths import AppPaths, UserPaths
-from setup_system.sdk.plugins.definitions import Action
-from setup_system.sdk.plugins.results import StepPlan
 from setup_system.sdk.processes.thread import ThreadIO
 from setup_system.sdk.system.providers import CapabilityRequest
 

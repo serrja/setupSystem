@@ -10,7 +10,7 @@ description = "Maintain Zsh startup fragments and preserve the existing login sh
 dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system-desktop-theme>=1,<2", "setup-system>=0.7.0.dev0,<1"]
 
 [project.entry-points."setup_system.plugins"]
-zsh = "setup_plugin_zsh.definition:definition"
+zsh = "setup_system_plugin_zsh.definition:definition"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/setup_plugin_zsh"]
+packages = ["setup_system_plugin_zsh"]

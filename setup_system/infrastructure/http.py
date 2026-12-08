@@ -13,17 +13,19 @@ from urllib.parse import urljoin
 
 import anyio
 import httpx
+from pydantic import TypeAdapter
 from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential
 
-from setup_system.sdk.system.download import (
-    DownloadError,
-    DownloadPolicy,
-    validate_https_url,
-)
-from setup_system.sdk.system.download_errors import DownloadFailure
+from setup_system.configuration import defaults
+from setup_system.infrastructure.downloading.https_url import validate_https_url
+from setup_system.sdk.enums.download_failure import DownloadFailure
+from setup_system.sdk.errors.download import DownloadError
+from setup_system.sdk.models.download_policy import DownloadPolicy
+from setup_system.sdk.types import PositiveIntValue
+
+_budget = TypeAdapter(PositiveIntValue)
 
 USER_AGENT = "setupSystem"
-CHUNK_BYTES = 1024 * 1024
 
 
 def _temporary(error: BaseException) -> bool:
@@ -33,29 +35,24 @@ def _temporary(error: BaseException) -> bool:
 
 
 def network_failure(failure: BaseException) -> DownloadFailure:
-    seen = set()
-    current: BaseException | None = failure
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if isinstance(current, (TimeoutError, httpx.TimeoutException)):
-            return DownloadFailure.TIMEOUT
-        if isinstance(current, ssl.SSLError):
-            return DownloadFailure.TLS
-        if isinstance(current, socket.gaierror):
-            return DownloadFailure.DNS
-        current = current.__cause__ or current.__context__
+    if isinstance(failure, (TimeoutError, httpx.TimeoutException)):
+        return DownloadFailure.TIMEOUT
+    if isinstance(failure, ssl.SSLError):
+        return DownloadFailure.TLS
+    if isinstance(failure, socket.gaierror):
+        return DownloadFailure.DNS
     return DownloadFailure.NETWORK
 
 
 class DownloadClient:
     """Reuse an anonymous HTTP transport for bounded idempotent reads."""
 
-    def __init__(self, client: httpx.AsyncClient, budget: int = 256 * 1024 * 1024) -> None:
-        if budget < 1:
-            raise ValueError("Download budget must be positive")
+    def __init__(
+        self, client: httpx.AsyncClient, budget: int = defaults.ARTIFACT_TRANSFER_BUDGET
+    ) -> None:
         self.client = client
-        self.budget = budget
-        self._available = budget
+        self.budget = _budget.validate_python(budget)
+        self._available = self.budget
         self._condition = anyio.Condition()
 
     async def read(self, url: str, policy: DownloadPolicy, digest: str | None = None) -> bytes:
@@ -73,8 +70,11 @@ class DownloadClient:
                 try:
                     async for attempt in AsyncRetrying(
                         retry=retry_if_exception(_temporary),
-                        stop=stop_after_attempt(3),
-                        wait=wait_exponential(multiplier=0.2, max=2),
+                        stop=stop_after_attempt(defaults.DOWNLOAD_MAX_ATTEMPTS),
+                        wait=wait_exponential(
+                            multiplier=defaults.DOWNLOAD_RETRY_DELAY,
+                            max=defaults.DOWNLOAD_MAX_DELAY,
+                        ),
                         reraise=True,
                     ):
                         with attempt:
@@ -89,7 +89,7 @@ class DownloadClient:
         raise RuntimeError("Download retry finished without a response")
 
     async def _read(self, url: str, policy: DownloadPolicy, digest: str | None) -> bytes:
-        for _ in range(11):
+        for _ in range(defaults.DOWNLOAD_REDIRECT_LIMIT + 1):
             host = validate_https_url(url, policy.allowed_hosts)
             # Construct each request without client credentials, cookies or auth headers.
             request = httpx.Request(
@@ -113,7 +113,9 @@ class DownloadClient:
                         DownloadFailure.HTTP, host=host, status=response.status_code
                     )
                 data = bytearray()
-                async for block in response.aiter_raw(min(CHUNK_BYTES, policy.max_bytes + 1)):
+                async for block in response.aiter_raw(
+                    min(defaults.ARTIFACT_TRANSFER_CHUNK, policy.max_bytes + 1)
+                ):
                     if len(data) + len(block) > policy.max_bytes:
                         raise DownloadError(DownloadFailure.SIZE, host=host)
                     data.extend(block)
@@ -127,10 +129,11 @@ class DownloadClient:
 
 
 # The shared per-worker budget accommodates the reviewed package and model archives.
-ARTIFACT_DOWNLOAD_BYTES = 512 * 1024 * 1024
 
 
 @asynccontextmanager
-async def download_session(budget: int = ARTIFACT_DOWNLOAD_BYTES) -> AsyncIterator[DownloadClient]:
+async def download_session(
+    budget: int = defaults.ARTIFACT_SESSION_BUDGET,
+) -> AsyncIterator[DownloadClient]:
     async with httpx.AsyncClient(trust_env=False) as client:
         yield DownloadClient(client, budget)

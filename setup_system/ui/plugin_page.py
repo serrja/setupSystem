@@ -11,6 +11,7 @@ from textual.message import Message
 from textual.reactive import reactive
 from textual.widgets import Button, Select, Static
 
+from setup_system.diagnostics import Redactor, present_error
 from setup_system.sdk.application import (
     ActionRequest,
     ApplicationAPI,
@@ -18,8 +19,10 @@ from setup_system.sdk.application import (
     PluginInfo,
     Preview,
 )
-from setup_system.sdk.diagnostics import ErrorView, Redactor, present_error
+from setup_system.sdk.models.error_report import ErrorReport
+from setup_system.sdk.models.field_spec import FieldSpec
 from setup_system.sdk.plugins import ActionMode, Outcome, Values
+from setup_system.ui.form_fields import ValueEditor
 from setup_system.ui.help import Help
 from setup_system.ui.plugin_dialogs import Confirm, Notice
 from setup_system.ui.schema_fields import SchemaForm
@@ -35,7 +38,7 @@ class PluginPage(VerticalScroll):
         pass
 
     class Error(Message):
-        def __init__(self, detail: ErrorView) -> None:
+        def __init__(self, detail: ErrorReport) -> None:
             super().__init__()
             self.detail = detail
 
@@ -72,6 +75,11 @@ class PluginPage(VerticalScroll):
     def on_mount(self) -> None:
         self.load()
 
+    @on(ValueEditor.Failed)
+    def editor_failed(self, event: ValueEditor.Failed) -> None:
+        event.stop()
+        self.post_message(self.Error(event.report))
+
     def _error(self, error: Exception) -> None:
         if self.is_attached:
             view = present_error(error, Redactor())
@@ -88,7 +96,7 @@ class PluginPage(VerticalScroll):
                 return
             self.configuration = profile
             if profile.error:
-                self.post_message(self.Error(ErrorView(text=profile.error)))
+                self.post_message(self.Error(profile.error))
             status = (
                 "Enabled" if profile.effective.get("enabled") is True else "Actions unavailable"
             )
@@ -110,7 +118,9 @@ class PluginPage(VerticalScroll):
                 self.query_one("#plugin-status", Static).update("Configuration unavailable")
             self._error(error)
 
-    def _form(self, schema: Values, values: Values, *, saved: Values | None = None) -> SchemaForm:
+    def _form(
+        self, schema: FieldSpec, values: Values, *, saved: Values | None = None
+    ) -> SchemaForm:
         return SchemaForm(
             schema,
             values,

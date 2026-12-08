@@ -1,6 +1,9 @@
+"""Subprocess contracts for extension handlers."""
+
 from __future__ import annotations
 
-from .errors import (
+from setup_system.sdk.enums.process_channel import ProcessChannel
+from setup_system.sdk.errors.process import (
     CaptureLimitError,
     OutputCallbackError,
     ProcessError,
@@ -8,12 +11,14 @@ from .errors import (
     ProcessLaunchError,
     ProcessTimeoutError,
 )
-from .models import ProcessChannel, ProcessOutput, ProcessRequest, ProcessResult, ProcessSettings
-from .runner import AsyncProcessRunner, OutputCallback
-from .thread import NativeProcess, ThreadIO, run_native
+from setup_system.sdk.models.process_output import ProcessOutput
+from setup_system.sdk.models.process_request import ProcessRequest
+from setup_system.sdk.models.process_result import ProcessResult
 
-__all__ = [
-    "AsyncProcessRunner",
+from .process_runner import OutputCallback, ProcessRunner
+from .thread import NativeProcess, ThreadIO
+
+__all__ = (
     "CaptureLimitError",
     "NativeProcess",
     "OutputCallback",
@@ -25,8 +30,7 @@ __all__ = [
     "ProcessOutput",
     "ProcessRequest",
     "ProcessResult",
-    "ProcessSettings",
+    "ProcessRunner",
     "ProcessTimeoutError",
     "ThreadIO",
-    "run_native",
-]
+)

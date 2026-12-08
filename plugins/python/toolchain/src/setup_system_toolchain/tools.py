@@ -6,17 +6,21 @@ import hashlib
 import os
 import shlex
 import tempfile
-from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar
 
-from setup_plugin_linux.files.cleanup import file_removal, remove_file
-from setup_plugin_linux.files.file_publication import observe
-from setup_plugin_linux.files.managed_files import apply_files
-from setup_plugin_linux.files.recorded_tree import record_tree, remove_recorded
-from setup_plugin_linux.files.user_storage import checked_directory, inside_home, private_directory
-from setup_plugin_linux.posix.atomic_rename import exchange, rename_new
+from setup_system_plugin_linux.files.cleanup import file_removal, remove_file
+from setup_system_plugin_linux.files.file_publication import observe
+from setup_system_plugin_linux.files.managed_files import apply_files
+from setup_system_plugin_linux.files.recorded_tree import record_tree, remove_recorded
+from setup_system_plugin_linux.files.user_storage import (
+    checked_directory,
+    inside_home,
+    private_directory,
+)
+from setup_system_plugin_linux.posix.atomic_rename import exchange, rename_new
 
+from setup_system.sdk.configuration import PluginSettings
 from setup_system.sdk.plugins import (
     ActionServices,
     FileResourceKind,
@@ -31,11 +35,7 @@ from setup_system.sdk.plugins import (
     run_sync,
 )
 from setup_system.sdk.processes import ProcessRequest
-from setup_system.sdk.settings import PluginSettings
-
-
-class ToolAction(StrEnum):
-    REMOVE = "remove-tools"
+from setup_system_toolchain.enums.tool_action import ToolAction as ToolAction
 
 
 async def execute(argv: list[str], stage: Path, context: PluginContext) -> None:
@@ -57,6 +57,21 @@ async def execute(argv: list[str], stage: Path, context: PluginContext) -> None:
     )
 
 
+def destination(context: PluginContext) -> Path:
+    return inside_home(context.paths.data_dir / "tools")
+
+
+def contents(folder: Path) -> str:
+    checked_directory(folder)
+    records = record_tree(folder)
+    digest = hashlib.sha256()
+    for relative, (_, _, mode, content) in sorted(records.items()):
+        if relative != ".setup-system-tools":
+            digest.update(os.fsencode(relative) + b"\0" + str(mode).encode() + b"\0")
+            digest.update(os.fsencode(content) + b"\0")
+    return digest.hexdigest()
+
+
 class Toolchain(ActionServices):
     binaries: ClassVar[dict[str, str]]
 
@@ -71,21 +86,6 @@ class Toolchain(ActionServices):
     def tool_binaries(self, settings: PluginSettings) -> dict[str, str]:
         return self.binaries
 
-    @staticmethod
-    def destination(context: PluginContext) -> Path:
-        return inside_home(context.paths.data_dir / "tools")
-
-    @staticmethod
-    def contents(folder: Path) -> str:
-        checked_directory(folder)
-        records = record_tree(folder)
-        digest = hashlib.sha256()
-        for relative, (_, _, mode, content) in sorted(records.items()):
-            if relative != ".setup-system-tools":
-                digest.update(os.fsencode(relative) + b"\0" + str(mode).encode() + b"\0")
-                digest.update(os.fsencode(content) + b"\0")
-        return digest.hexdigest()
-
     def installed(self, folder: Path) -> tuple[str, str] | None:
         if not os.path.lexists(folder):
             return None
@@ -95,12 +95,12 @@ class Toolchain(ActionServices):
         if state is None or marker.stat().st_size != 130:
             raise ValueError("The tools directory has no valid installation marker")
         lock_digest, tree_digest = marker.read_text(encoding="ascii").splitlines()
-        if self.contents(folder) != tree_digest:
+        if contents(folder) != tree_digest:
             raise ValueError("The private tool environment has local changes")
         return lock_digest, tree_digest
 
     def wrappers(self, context: PluginContext, settings: PluginSettings) -> dict[Path, bytes]:
-        root = self.destination(context)
+        root = destination(context)
         return {
             inside_home(context.user.home / ".local/bin" / name): (
                 "#!/bin/sh\nexport PYTHONDONTWRITEBYTECODE=1\n"
@@ -110,7 +110,7 @@ class Toolchain(ActionServices):
         }
 
     def _plan(self, lock: bytes, settings: PluginSettings, context: PluginContext) -> Plan:
-        folder = self.destination(context)
+        folder = destination(context)
         checked_directory(folder.parent)
         current = self.installed(folder)
         digest = hashlib.sha256(lock).hexdigest()
@@ -163,7 +163,7 @@ class Toolchain(ActionServices):
         context: PluginContext | None = None,
     ) -> Plan:
         resolved = self._context(context)
-        folder = self.destination(resolved)
+        folder = destination(resolved)
         installed = await run_sync(self.installed, folder)
         available = installed is not None and all(
             os.access(folder / binary, os.X_OK) for binary in self.tool_binaries(settings).values()
@@ -195,7 +195,7 @@ class Toolchain(ActionServices):
         plan: Plan,
         context: PluginContext,
     ) -> Result:
-        folder = self.destination(context)
+        folder = destination(context)
         digest_row = plan.resource(FileResourceKind.DIRECTORY)
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary)
@@ -213,7 +213,7 @@ class Toolchain(ActionServices):
                         for binary in self.tool_binaries(settings).values()
                     ):
                         raise ValueError("Expected executable tools are missing")
-                    tree = await run_sync(self.contents, candidate)
+                    tree = await run_sync(contents, candidate)
                     (candidate / ".setup-system-tools").write_text(
                         f"{digest_row.after}\n{tree}\n", encoding="ascii"
                     )
@@ -254,7 +254,7 @@ class Toolchain(ActionServices):
                 os.fsync(parent)
 
     def removal(self, settings: PluginSettings, context: PluginContext) -> Plan:
-        folder = self.destination(context)
+        folder = destination(context)
         current = self.installed(folder)
         if current is None:
             return Plan(outcome=Outcome.NO_CHANGES, summary="The current Python tools are absent")
@@ -341,7 +341,7 @@ class Toolchain(ActionServices):
         context: PluginContext | None = None,
     ) -> Result:
         resolved = self._context(context)
-        folder = self.destination(resolved)
+        folder = destination(resolved)
         current = await run_sync(self.installed, folder)
         verified = (
             current is not None and current[0] == plan.resource(FileResourceKind.DIRECTORY).after

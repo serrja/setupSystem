@@ -11,9 +11,11 @@ from textual.containers import VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Markdown
 
+from setup_system.ui.bindings import CLOSE_BINDINGS
+
 
 class Help(ModalScreen[None]):
-    BINDINGS: ClassVar[list[BindingType]] = [("escape", "close", "Close")]
+    BINDINGS: ClassVar[list[BindingType]] = CLOSE_BINDINGS
 
     def __init__(self, content: str) -> None:
         super().__init__()

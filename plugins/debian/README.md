@@ -4,4 +4,4 @@ This plugin supplies Debian platform facts, package planning, package readback a
 
 ## 📦 Build and releases
 
-See the [packaging guide](docs/packaging.md) for archive inputs and the [installation guide](docs/install.md) for the supported target. The [offline Help](src/setup_plugin_debian/help.md) ships with the plugin.
+See the [packaging guide](docs/packaging.md) for archive inputs and the [installation guide](docs/install.md) for the supported target. The [offline Help](setup_system_plugin_debian/help.md) ships with the plugin.

@@ -28,7 +28,15 @@ def check(archive: Path) -> None:
         environment = root / "python"
         home = root / "home"
         home.mkdir()
-        env = {"HOME": str(home), "PATH": os.defpath, "LC_ALL": "C.UTF-8"}
+        env = {
+            "HOME": str(home),
+            "PATH": os.defpath,
+            "LC_ALL": "C.UTF-8",
+            "XDG_CONFIG_HOME": str(root / "config"),
+            "XDG_DATA_HOME": str(root / "data"),
+            "XDG_CACHE_HOME": str(root / "cache"),
+            "XDG_STATE_HOME": str(root / "state"),
+        }
         subprocess.run(
             [
                 str(uv),
@@ -73,9 +81,14 @@ def check(archive: Path) -> None:
                 "-I",
                 "-B",
                 "-c",
-                "from setup_system.runtime import Registry; r=Registry({}); "
-                "assert len(r.installed) >= 2 and not any(p.error for p in r.installed.values()), "
-                "[(p.candidate.plugin_id, p.error) for p in r.installed.values() if p.error]",
+                "from setup_system.infrastructure.discovery import discover_plugins; "
+                "from setup_system.runtime import Registry; "
+                "from setup_system.runtime.provider_selection import ProviderSelection; "
+                "registry = Registry(ProviderSelection({}), discover_plugins()); "
+                "assert len(registry.installed) >= 2; "
+                "assert not any(item.error for item in registry.installed.values()), "
+                "[(item.candidate.plugin_id, item.error) "
+                "for item in registry.installed.values() if item.error]",
             ],
             cwd=root,
             env=env,

@@ -16,7 +16,7 @@ dependencies = ["setup-system-debian-platform>=1,<2",
 ]
 
 [project.entry-points."setup_system.plugins"]
-snap = "setup_plugin_snap.definition:definition"
+snap = "setup_system_plugin_snap.definition:definition"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/setup_plugin_snap"]
+packages = ["setup_system_plugin_snap"]

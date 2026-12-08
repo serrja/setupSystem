@@ -20,3 +20,30 @@ touch "$SETUP_SYSTEM_DATA_DIR/python/.setup-system-managed"
 ```
 
 On Windows use `Scripts/python.exe` inside the environment. The Debian package supplies its own root-owned offline environment and its bundled extensions.
+
+## Terminal and exit status
+
+A handled form, download or action error opens a dialog. Use Tab or Shift+Tab to focus the diagnostic or close button, arrow keys and Page Up or Page Down to read the report, and Escape to dismiss it. The report contains the received diagnostic after known values, credential patterns and terminal controls are removed. A report can only redact secrets that the caller or sanitizer recognizes.
+
+The table lists the host's defined status values. An ordinary Quit returns 0 even after a handled error. A cancelled operation returns an operation outcome. Subprocess exit status belongs to the subprocess result.
+
+| Status | Meaning |
+| ---: | --- |
+| 0 | Success |
+| 2 | Typer or Click usage error |
+| 10 | Configuration |
+| 11 | Input validation |
+| 20 | Plugin discovery |
+| 21 | Plugin loading |
+| 22 | Provider selection |
+| 30 | Download |
+| 31 | Package connection |
+| 40 | Plugin action |
+| 41 | Authorization |
+| 42 | Process execution |
+| 50 | Settings storage |
+| 60 | Terminal or UI |
+| 70 | Internal error |
+| 130 | Interruption |
+
+The interactive UI requires a supported terminal. `--version` and `--help` work through redirects and pipes.

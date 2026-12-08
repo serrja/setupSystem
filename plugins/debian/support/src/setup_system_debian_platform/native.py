@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from pydantic import JsonValue, TypeAdapter
-from setup_plugin_linux.posix.system_paths import protected
+from setup_system_plugin_linux.posix.system_paths import protected
 
 from setup_system.sdk.processes import ThreadIO
 from setup_system_debian_platform.system_facts import SystemSnapshot

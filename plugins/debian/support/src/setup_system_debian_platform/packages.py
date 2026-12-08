@@ -2,18 +2,6 @@
 
 from __future__ import annotations
 
-from enum import StrEnum
-
-
-class ServiceAction(StrEnum):
-    START = "start-system-service"
-    STOP = "stop-system-service"
-
-
-class PackageAction(StrEnum):
-    REMOVE_RETIRED = "remove-retired-package"
-
-
-class PackageResource(StrEnum):
-    PACKAGE = "package"
-    SERVICE = "service"
+from setup_system_debian_platform.enums.package_action import PackageAction as PackageAction
+from setup_system_debian_platform.enums.package_resource import PackageResource as PackageResource
+from setup_system_debian_platform.enums.service_action import ServiceAction as ServiceAction

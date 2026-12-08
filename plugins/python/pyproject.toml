@@ -11,10 +11,10 @@ license = "MIT"
 dependencies = ["setup-system>=0.7.0.dev0,<1", "setup-system-toolchain>=2,<3"]
 
 [project.entry-points."setup_system.plugins"]
-python = "setup_plugin_python.definition:definition"
+python = "setup_system_plugin_python.definition:definition"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/setup_plugin_python"]
+packages = ["setup_system_plugin_python"]
 
 [tool.hatch.build.targets.sdist]
 exclude = ["/toolchain"]

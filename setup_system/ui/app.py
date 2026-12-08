@@ -3,54 +3,65 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from typing import ClassVar
 from uuid import UUID
 
 from pydantic import SecretBytes, SecretStr
 from textual import on, work
 from textual.app import App, ComposeResult
-from textual.binding import Binding, BindingType
+from textual.binding import BindingType
 from textual.containers import Horizontal, Vertical
 from textual.reactive import reactive
 from textual.widgets import Button, Footer, Header, Select, Static
 
+from setup_system.diagnostics import Redactor, present_error
+from setup_system.enums.ui_action import UIAction
 from setup_system.sdk.access import AuthorizationChallenge
 from setup_system.sdk.application import ApplicationAPI, OperationStatus, PluginInfo
-from setup_system.sdk.diagnostics import Redactor, present_error
-from setup_system.ui.error_panel import ErrorPanel
+from setup_system.sdk.models.error_report import ErrorReport
+from setup_system.ui.bindings import ADD_EXTENSION, APP_BINDINGS, CANCEL_OPERATION
+from setup_system.ui.commands import Command
+from setup_system.ui.error_dialog import ErrorDialog
 from setup_system.ui.plugin_dialogs import Confirm, Prompt, SecretPrompt
 from setup_system.ui.plugin_page import PluginPage
+from setup_system.ui.terminal import Terminal
 
 
 class SetupApp(App[None]):
     CSS_PATH = "app.tcss"
-    BINDINGS: ClassVar[list[BindingType]] = [
-        Binding("ctrl+a", "add_extension", "Add extension"),
-        Binding("ctrl+x", "cancel_operation", "Cancel operation"),
-        Binding("ctrl+q", "exit_app", "Quit", priority=True),
-    ]
+    BINDINGS: ClassVar[list[BindingType]] = APP_BINDINGS
     cancel_available = reactive(False)
     connecting = reactive(False)
 
-    def __init__(self, api: ApplicationAPI) -> None:
+    def __init__(self, api: ApplicationAPI, *, clear_on_exit: bool) -> None:
         super().__init__()
         self.api = api
         self.entries: dict[str, PluginInfo] = {}
         self.installing = False
+        self.clear_on_exit = clear_on_exit
+        self.terminal = Terminal()
+        self.reports: deque[ErrorReport] = deque()
+        self.error_open = False
+        self.commands = {
+            UIAction.ADD_EXTENSION: Command(self.add_extension, self.add_unavailable, "add"),
+            UIAction.CANCEL_OPERATION: Command(
+                self.cancel_operation, self.cancel_unavailable, "cancel"
+            ),
+            UIAction.EXIT_APP: Command(self.shutdown, self.exit_unavailable),
+        }
 
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="toolbar"):
             yield Select[str]([], prompt="Installed extensions", id="plugins", disabled=True)
-            yield Button("Add extension", id="add")
-            yield Button("Cancel operation", id="cancel", disabled=True)
+            yield Button(ADD_EXTENSION, id="add")
+            yield Button(CANCEL_OPERATION, id="cancel", disabled=True)
         yield Vertical(id="extension")
         yield Static("Loading installed extensions…", id="status", markup=False)
-        yield ErrorPanel()
         yield Footer()
 
     def on_mount(self) -> None:
-        self.query_one(ErrorPanel).display = False
         self.load_catalog()
 
     @work(exclusive=True, group="catalog")
@@ -110,14 +121,14 @@ class SetupApp(App[None]):
 
     @on(PluginPage.Error)
     def page_error(self, message: PluginPage.Error) -> None:
-        self.query_one(ErrorPanel).show(message.detail)
+        self.show_error(message.detail)
 
     def status(self, text: str) -> None:
         self.query_one("#status", Static).update(text)
 
     def failure(self, error: Exception) -> None:
         if self.is_running:
-            self.query_one(ErrorPanel).show(present_error(error, Redactor()))
+            self.show_error(present_error(error, Redactor()))
 
     @on(PluginPage.Reviewed)
     def start_reviewed_action(self, event: PluginPage.Reviewed) -> None:
@@ -151,7 +162,7 @@ class SetupApp(App[None]):
         try:
             result = await self.api.result(operation_id)
             if result.failure is not None:
-                self.query_one(ErrorPanel).show(result.failure)
+                self.show_error(result.failure)
             self.status(
                 Redactor().clean(
                     f"{result.outcome.value.replace('_', ' ').capitalize()} · {result.message}"
@@ -163,43 +174,88 @@ class SetupApp(App[None]):
         finally:
             self.cancel_available = False
 
-    def watch_cancel_available(self, enabled: bool) -> None:
-        for button in self.query("#cancel").results(Button):
-            button.disabled = not enabled
-        self.refresh_bindings()
+    def show_error(self, report: ErrorReport) -> None:
+        self.reports.append(report)
+        if not self.error_open:
+            self.open_error()
 
-    def watch_connecting(self, connecting: bool) -> None:
-        for button in self.query("#add").results(Button):
-            button.disabled = connecting
+    def open_error(self) -> None:
+        self.error_open = True
+        self.push_screen(ErrorDialog(self.reports.popleft()), callback=self.error_closed)
+
+    def error_closed(self, result: None) -> None:
+        self.error_open = False
+        if self.reports and self.is_running:
+            self.call_later(self.open_error)
+
+    def watch_cancel_available(self) -> None:
+        self.refresh_commands()
+
+    def watch_connecting(self) -> None:
+        self.refresh_commands()
+
+    def refresh_commands(self) -> None:
+        for command in self.commands.values():
+            if command.button is not None:
+                for button in self.query(f"#{command.button}").results(Button):
+                    button.disabled = not command.available()
+                    button.tooltip = command.why_disabled()
         self.refresh_bindings()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        if action == "cancel_operation":
-            return self.cancel_available
-        if action == "add_extension":
-            return not self.connecting
-        return True
+        try:
+            command = self.commands.get(UIAction(action))
+        except ValueError:
+            command = None
+        if command is None:
+            return super().check_action(action, parameters)
+        return True if command.available() else None
 
-    @on(Button.Pressed, "#cancel")
-    def action_cancel_operation(self) -> None:
-        operation = self.api.active_operation()
-        if operation is not None and self.api.cancel(operation.id):
-            self.status("Cancelling the current action…")
+    def add_unavailable(self) -> str | None:
+        return "An extension connection is active" if self.connecting else None
 
-    def action_exit_app(self) -> None:
+    def cancel_unavailable(self) -> str | None:
+        return None if self.cancel_available else "No cancellable operation"
+
+    def exit_unavailable(self) -> str | None:
         operation = self.api.active_operation()
         if self.installing or (
             operation is not None
             and operation.status is OperationStatus.RUNNING
             and not operation.can_cancel
         ):
-            self.notify("Wait for the current operation or cancel its authorization prompt")
+            return "Wait for the current operation or cancel its authorization prompt"
+        return None
+
+    @on(Button.Pressed, "#cancel")
+    def action_cancel_operation(self) -> None:
+        self.commands[UIAction.CANCEL_OPERATION].invoke()
+
+    def cancel_operation(self) -> None:
+        operation = self.api.active_operation()
+        if operation is not None and self.api.cancel(operation.id):
+            self.status("Cancelling the current action…")
+
+    def action_exit_app(self) -> None:
+        self.commands[UIAction.EXIT_APP].invoke()
+
+    @work(exclusive=True, group="shutdown")
+    async def shutdown(self) -> None:
+        try:
+            await self.api.close()
+        except Exception as error:
+            self.failure(error)
             return
+        if self.clear_on_exit:
+            self.terminal.clear()
         self.exit()
 
     @on(Button.Pressed, "#add")
+    def action_add_extension(self) -> None:
+        self.commands[UIAction.ADD_EXTENSION].invoke()
+
     @work(group="add")
-    async def action_add_extension(self) -> None:
+    async def add_extension(self) -> None:
         if self.connecting:
             return
         self.connecting = True

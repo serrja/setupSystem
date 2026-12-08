@@ -6,13 +6,12 @@ from collections.abc import Awaitable, Callable
 from functools import wraps
 
 from setup_system.sdk._validation import Inputs
+from setup_system.sdk.configuration import PluginSettings
+from setup_system.sdk.models import Action, Plan, Result
 from setup_system.sdk.plugins.blocking import run_sync
 from setup_system.sdk.plugins.context import PluginContext
-from setup_system.sdk.plugins.definitions import Action
 from setup_system.sdk.plugins.registry import ActionDefinition
-from setup_system.sdk.plugins.results import Plan, Result
 from setup_system.sdk.processes.thread import ThreadIO
-from setup_system.sdk.settings import PluginSettings
 
 
 class ActionCall[S: PluginSettings, I: Inputs]:

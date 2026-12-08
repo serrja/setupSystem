@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
-from importlib.metadata import EntryPoint
-from typing import cast
-
-from setup_system.infrastructure.discovery import PluginCandidate, discover_plugins
+from setup_system.diagnostics import Redactor, present_error
+from setup_system.errors.catalog import (
+    ERROR_PLUGIN_LOAD_FAILED,
+    ERROR_PLUGIN_UNKNOWN,
+    ERROR_PROVIDER_UNAVAILABLE,
+)
+from setup_system.infrastructure.discovery import load_factory
+from setup_system.models.plugin_candidate import PluginCandidate
+from setup_system.runtime.provider_selection import ProviderSelection
 from setup_system.sdk.access import AuthorizationBackend
-from setup_system.sdk.diagnostics import Redactor, present_error
+from setup_system.sdk.environment import PlatformFactory
+from setup_system.sdk.errors import SetupError
 from setup_system.sdk.plugins import CapabilityHandler, Plugin, PluginContext, PluginDefinition
 
 
@@ -18,23 +24,22 @@ class InstalledPlugin:
         self.factory: Plugin | None = None
         self.definition: PluginDefinition | None = None
         try:
-            entry = EntryPoint(candidate.plugin_id, candidate.entry_point, "setup_system.plugins")
-            self.factory = cast(Plugin, entry.load())
-            self.definition = self.factory(None)
+            self.factory, self.definition = load_factory(candidate)
         except Exception as error:
             self.error = present_error(error, Redactor()).text
 
     def bind(self, context: PluginContext) -> PluginDefinition:
         if self.factory is None or self.definition is None:
-            raise ValueError(self.error or "Extension definition is unavailable")
+            raise SetupError(ERROR_PLUGIN_LOAD_FAILED, self.error)
         return self.factory(context)
 
 
 class Registry:
-    def __init__(self, selection: dict[str, str]) -> None:
-        candidates = discover_plugins()
+    def __init__(
+        self, selection: ProviderSelection, candidates: tuple[PluginCandidate, ...] | None
+    ) -> None:
         self.installed: dict[str, InstalledPlugin] = {}
-        self.selection = selection.copy()
+        self.selection = selection
         if candidates is not None:
             self.installed.update((item.plugin_id, InstalledPlugin(item)) for item in candidates)
 
@@ -42,7 +47,7 @@ class Registry:
         try:
             return self.installed[plugin_id]
         except KeyError as error:
-            raise ValueError(f"Unknown installed extension {plugin_id}") from error
+            raise SetupError(ERROR_PLUGIN_UNKNOWN, plugin_id) from error
 
     def provider(self, capability: str, enabled: set[str]) -> tuple[str, CapabilityHandler]:
         choices = {
@@ -52,16 +57,19 @@ class Registry:
             and key in enabled
             and capability in row.definition.capabilities
         }
-        selected = self.selection.get(capability)
-        if selected is not None:
-            if selected not in choices:
-                raise ValueError(f"Provider {selected} for {capability} is unavailable")
-            return selected, choices[selected]
-        if len(choices) != 1:
-            if not choices:
-                raise ValueError(f"No enabled provider for {capability}")
-            raise ValueError(f"Choose a provider for {capability}: {', '.join(sorted(choices))}")
-        return next(iter(choices.items()))
+        binding = self.selection.choose(capability, choices)
+        if binding is None:
+            raise SetupError(ERROR_PROVIDER_UNAVAILABLE, capability)
+        return binding
+
+    def platform(self) -> PlatformFactory | None:
+        choices = {
+            key: row.definition.platform
+            for key, row in self.installed.items()
+            if row.definition is not None and row.definition.platform is not None
+        }
+        binding = self.selection.choose("system.context", choices)
+        return binding[1] if binding is not None else None
 
     def authorization(self, enabled: set[str]) -> AuthorizationBackend | None:
         choices = {
@@ -71,11 +79,5 @@ class Registry:
             and key in enabled
             and row.definition.authorization is not None
         }
-        selected = self.selection.get("system.authorization")
-        if selected is not None:
-            if selected not in choices:
-                raise ValueError(f"Authorization provider {selected} is unavailable")
-            return choices[selected]
-        if len(choices) > 1:
-            raise ValueError("Choose a provider for system.authorization")
-        return next(iter(choices.values()), None)
+        binding = self.selection.choose("system.authorization", choices)
+        return binding[1] if binding is not None else None

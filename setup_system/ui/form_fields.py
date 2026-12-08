@@ -3,68 +3,37 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
+from pydantic import JsonValue, SecretStr
 from textual import on, work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, Input, Label, Select, SelectionList, Static, Switch
 
-from setup_system.sdk.diagnostics import ActionError, ErrorView, Redactor, present_error
+from setup_system.configuration.defaults import UI_CHOICE_DEBOUNCE_SECONDS
+from setup_system.diagnostics import Redactor, present_error
+from setup_system.sdk.enums.editor_kind import EditorKind
+from setup_system.sdk.models.error_report import ErrorReport
+from setup_system.sdk.models.field_spec import FieldSpec
 from setup_system.sdk.plugins import Values
+from setup_system.ui.choice_results import ChoiceResults
 from setup_system.ui.plugin_dialogs import SecretPrompt
 
 type Choices = Callable[[str, str], Awaitable[list[str] | None]]
 type SaveSecret = Callable[[SecretStr], Awaitable[str]]
 
 
-class FieldSpec(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-    ref: str = Field(default="", alias="$ref")
-    title: str = ""
-    description: str = ""
-    type: str = ""
-    constant: JsonValue = Field(default=None, alias="const")
-    enum: list[str | int] = Field(default_factory=list)
-    default: JsonValue = None
-    items: FieldSpec | None = None
-    properties: dict[str, FieldSpec] = Field(default_factory=dict)
-    variants: list[FieldSpec] = Field(default_factory=list, alias="anyOf")
-    definitions: dict[str, FieldSpec] = Field(default_factory=dict, alias="$defs")
-    ui: Values = Field(default_factory=dict)
-    required: frozenset[str] = frozenset()
-    pattern: str | None = None
-    minimum_length: int | None = Field(default=None, alias="minLength")
-    minimum_items: int | None = Field(default=None, alias="minItems")
-    maximum_length: int = Field(default=65536, alias="maxLength")
-    maximum_items: int = Field(default=128, alias="maxItems")
-    minimum: float | None = None
-    maximum: float | None = None
-
-    @property
-    def order(self) -> int:
-        value = self.ui.get("order")
-        return value if isinstance(value, int) else 0
-
-    def resolve(self, definitions: Mapping[str, FieldSpec]) -> FieldSpec:
-        if isinstance(self.constant, (str, int)):
-            return self.model_copy(update={"enum": [self.constant]})
-        if self.ref:
-            target = definitions[self.ref.rsplit("/", 1)[-1]]
-            return target.model_copy(update={"ui": {**target.ui, **self.ui}})
-        options = [s for s in self.variants if s.type != "null"]
-        if len(options) == 1:
-            target = options[0].resolve(definitions)
-            return target.model_copy(update={"ui": {**target.ui, **self.ui}})
-        return self
-
-
 class ValueEditor(Vertical):
     class Edited(Message):
         """The collection of rows changed."""
+
+    class Failed(Message):
+        def __init__(self, report: ErrorReport) -> None:
+            super().__init__()
+            self.report = report
 
     DEFAULT_CSS = """
     ValueEditor { height: auto; margin-bottom: 1; }
@@ -80,19 +49,17 @@ class ValueEditor(Vertical):
         key: str,
         spec: FieldSpec,
         value: JsonValue,
-        definitions: dict[str, FieldSpec],
         choices: Choices | None = None,
         save_secret: SaveSecret | None = None,
     ) -> None:
         super().__init__()
         self.key = key
-        self.spec = spec.resolve(definitions)
-        self.nullable = any(option.type == "null" for option in spec.variants)
+        self.spec = spec
+        self.nullable = spec.nullable
         self.optional_switch: Switch | None = None
         self.error_label = Static("", classes="field-error", markup=False)
         self.label = spec.title or self.spec.title or key
         self.initial = value
-        self.definitions = definitions
         self.choice_dependencies: Values | None = None
         self.choices = choices
         self.save_secret = save_secret
@@ -102,9 +69,24 @@ class ValueEditor(Vertical):
         self.control: Input | Switch | Select[str] | SelectionList[str] | None = None
         self.entries = Vertical(classes="entries")
         self.custom: Input | None = None
+        self.results = ChoiceResults()
+        self.more = Button("Load more choices", classes="more-choices")
+        self.more.display = False
+        self.editors = {
+            EditorKind.SECRET_REFERENCE: self._secret,
+            EditorKind.RECORD: self._record,
+            EditorKind.LIST: self._list,
+            EditorKind.CHOICE: self._choice,
+            EditorKind.BOOLEAN: self._bool,
+            EditorKind.TEXT: self._input,
+            EditorKind.PATH: self._input,
+            EditorKind.INTEGER: self._input,
+            EditorKind.NUMBER: self._input,
+            EditorKind.UNSUPPORTED: self._unsupported,
+        }
 
     def child(self, key: str, spec: FieldSpec, value: JsonValue) -> ValueEditor:
-        return ValueEditor(key, spec, value, self.definitions, self.choices, self.save_secret)
+        return ValueEditor(key, spec, value, self.choices, self.save_secret)
 
     def _row(self, value: JsonValue) -> Horizontal:
         assert self.spec.items
@@ -115,10 +97,10 @@ class ValueEditor(Vertical):
     def compose(self) -> ComposeResult:
         spec = self.spec
         value = self.initial
-        units = spec.ui.get("units")
+        units = spec.ui.units
         yield Label(f"{self.label} ({units})" if units else self.label, markup=False)
         yield self.error_label
-        if self.nullable and spec.type in ("boolean", "array", "object"):
+        if self.nullable and spec.type in (EditorKind.BOOLEAN, EditorKind.LIST, EditorKind.RECORD):
             yield Label("Set a value")
             self.optional_switch = Switch(value=value is not None)
             yield self.optional_switch
@@ -131,86 +113,100 @@ class ValueEditor(Vertical):
             constraints.append(f"Maximum {spec.maximum:g}")
         if spec.minimum_length is not None:
             constraints.append(f"At least {spec.minimum_length} characters")
-        if spec.maximum_length != 65536:
+        if spec.maximum_length is not None:
             constraints.append(f"Up to {spec.maximum_length} characters")
         if spec.minimum_items is not None:
             constraints.append(f"Select at least {spec.minimum_items}")
-        if spec.pattern:
-            constraints.append(f"Pattern {spec.pattern}")
         if constraints:
             yield Static(" · ".join(constraints), markup=False, classes="description")
-        provider = spec.ui.get("choice_provider")
-        readonly = bool(spec.ui.get("readonly", False))
-        if spec.ui.get("widget") == "secret_reference":
-            self.control = Input(
-                "" if value is None else str(value),
-                disabled=True,
-                placeholder="No stored reference",
-            )
-            yield self.control
-            yield Button("Set secret", classes="set-secret")
-        elif spec.type == "object":
-            record = value if isinstance(value, dict) else {}
-            with Vertical(classes="nested"):
-                for name, field in spec.properties.items():
-                    child = self.child(name, field, record.get(name, field.default))
-                    self.fields.append(child)
-                    yield child
-        elif spec.type == "array" and spec.items:
-            selected = value if isinstance(value, list) else []
-            enum = spec.items.resolve(self.definitions).enum
-            if enum or provider:
-                if provider:
-                    yield Input(placeholder="Filter available choices", classes="choice-query")
-                self.visible_choices = set(map(str, enum))
-                self.control = SelectionList[str](
-                    *[(str(item), str(item), item in selected) for item in enum], disabled=readonly
-                )
-                yield self.control
-            else:
-                with self.entries:
-                    for item in selected:
-                        yield self._row(item)
-                yield Button("Add entry", classes="add", disabled=readonly)
-        elif spec.enum or provider:
-            options = list(map(str, spec.enum))
+        yield from self.editors[spec.type]()
+        if spec.ui.choice_provider:
+            yield self.more
+
+    def _secret(self) -> ComposeResult:
+        self.control = Input(
+            "" if self.initial is None else str(self.initial),
+            disabled=True,
+            placeholder="No stored reference",
+        )
+        yield self.control
+        yield Button("Set secret", classes="set-secret", disabled=self.save_secret is None)
+
+    def _record(self) -> ComposeResult:
+        record = self.initial if isinstance(self.initial, dict) else {}
+        with Vertical(classes="nested"):
+            for name, field in self.spec.properties.items():
+                child = self.child(name, field, record.get(name, field.default))
+                self.fields.append(child)
+                yield child
+
+    def _list(self) -> ComposeResult:
+        assert self.spec.items
+        selected = self.initial if isinstance(self.initial, list) else []
+        enum = self.spec.items.enum
+        provider = self.spec.ui.choice_provider
+        if enum or provider:
             if provider:
                 yield Input(placeholder="Filter available choices", classes="choice-query")
-                if value is not None and str(value) not in options:
-                    options.append(str(value))
-            self.control = Select[str](
-                [(item, item) for item in options],
-                value=str(value) if value is not None and str(value) in options else Select.BLANK,
-                allow_blank=True,
-                disabled=readonly,
+            self.visible_choices = set(map(str, enum))
+            self.control = SelectionList[str](
+                *[(str(item), str(item), item in selected) for item in enum],
+                disabled=self.spec.ui.readonly,
             )
             yield self.control
-            if provider and spec.ui.get("allow_custom"):
-                self.custom = Input(
-                    placeholder="Custom value", max_length=spec.maximum_length, disabled=readonly
-                )
-                yield self.custom
-        elif spec.type == "boolean":
-            self.control = Switch(value=bool(value), disabled=readonly)
-            yield self.control
-        elif spec.type in ("string", "integer", "number"):
-            field_type: Literal["integer", "number", "text"] = (
-                "integer"
-                if spec.type == "integer"
-                else "number"
-                if spec.type == "number"
-                else "text"
+            return
+        with self.entries:
+            for item in selected:
+                yield self._row(item)
+        yield Button("Add entry", classes="add", disabled=self.spec.ui.readonly)
+
+    def _choice(self) -> ComposeResult:
+        spec = self.spec
+        options = list(map(str, spec.enum))
+        value = self.initial
+        if spec.ui.choice_provider:
+            yield Input(placeholder="Filter available choices", classes="choice-query")
+            if value is not None and str(value) not in options:
+                options.append(str(value))
+        self.control = Select[str](
+            [(item, item) for item in options],
+            value=str(value) if value is not None and str(value) in options else Select.BLANK,
+            allow_blank=True,
+            disabled=spec.ui.readonly,
+        )
+        yield self.control
+        if spec.ui.choice_provider and spec.ui.allow_custom:
+            self.custom = Input(
+                placeholder="Custom value",
+                max_length=spec.maximum_length or 0,
+                disabled=spec.ui.readonly,
             )
-            self.control = Input(
-                "" if value is None else str(value),
-                type=field_type,
-                max_length=spec.maximum_length,
-                disabled=readonly,
-                password=bool(spec.ui.get("secret")),
-            )
-            yield self.control
-        else:
-            yield Static("This field requires a compatible plugin editor.", markup=False)
+            yield self.custom
+
+    def _bool(self) -> ComposeResult:
+        self.control = Switch(value=bool(self.initial), disabled=self.spec.ui.readonly)
+        yield self.control
+
+    def _input(self) -> ComposeResult:
+        spec = self.spec
+        field_type: Literal["integer", "number", "text"] = (
+            "integer"
+            if spec.type is EditorKind.INTEGER
+            else "number"
+            if spec.type is EditorKind.NUMBER
+            else "text"
+        )
+        self.control = Input(
+            "" if self.initial is None else str(self.initial),
+            type=field_type,
+            max_length=spec.maximum_length or 0,
+            disabled=spec.ui.readonly,
+            password=spec.ui.secret,
+        )
+        yield self.control
+
+    def _unsupported(self) -> ComposeResult:
+        yield Static("This field requires a compatible plugin editor.", markup=False)
 
     @on(Button.Pressed, ".set-secret")
     @work(exit_on_error=False)
@@ -227,14 +223,14 @@ class ValueEditor(Vertical):
                 self.control.value = reference
         except Exception as failure:
             if self.is_attached:
-                self.error_label.update(
-                    present_error(failure, Redactor((secret.get_secret_value(),))).text
-                )
+                report = present_error(failure, Redactor((secret.get_secret_value(),)))
+                self.error_label.update("Could not save this secret reference")
+                self.post_message(self.Failed(report))
 
     @on(Button.Pressed, ".add")
     async def add(self, event: Button.Pressed) -> None:
         event.stop()
-        if len(self.fields) < self.spec.maximum_items:
+        if self.spec.maximum_items is None or len(self.fields) < self.spec.maximum_items:
             await self.entries.mount(self._row(None))
             self.post_message(self.Edited())
 
@@ -248,7 +244,7 @@ class ValueEditor(Vertical):
             self.post_message(self.Edited())
 
     def on_mount(self) -> None:
-        if self.spec.ui.get("choice_provider"):
+        if self.spec.ui.choice_provider:
             self.refresh_choices("")
 
     @on(Input.Changed, ".choice-query")
@@ -258,24 +254,38 @@ class ValueEditor(Vertical):
 
     @work(exclusive=True, group="choices", exit_on_error=False)
     async def refresh_choices(self, query: str) -> None:
-        provider = self.spec.ui.get("choice_provider")
+        provider = self.spec.ui.choice_provider
         if (
             not self.choices
             or not isinstance(provider, str)
             or not isinstance(self.control, (Select, SelectionList))
         ):
             return
-        await asyncio.sleep(0.15)
+        generation = self.results.begin()
+        self.error_label.update("Loading choices…")
+        await asyncio.sleep(UI_CHOICE_DEBOUNCE_SECONDS)
         try:
             options = await self.choices(provider, query)
         except Exception as failure:
-            if self.is_attached:
-                self.error_label.update(present_error(failure, Redactor()).text)
+            if self.is_attached and generation == self.results.generation:
+                self.error_label.update("Could not load choices")
+                self.post_message(self.Failed(present_error(failure, Redactor())))
             return
-        if not self.is_attached:
+        if not self.is_attached or generation != self.results.generation:
             return
         self.error_label.update("No matches" if options is None else "")
-        display = [] if options is None else options
+        self.results.replace(options)
+        self._display_choices()
+
+    @on(Button.Pressed, ".more-choices")
+    def load_more(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.results.extend()
+        self._display_choices()
+
+    def _display_choices(self) -> None:
+        display = self.results.visible()
+        self.more.display = self.results.has_more
         if isinstance(self.control, SelectionList):
             selected = self._selection(self.control)
             self.selected_choices = selected
@@ -284,6 +294,8 @@ class ValueEditor(Vertical):
             with self.prevent(SelectionList.SelectedChanged):
                 self.control.clear_options()
                 self.control.add_options([(item, item, item in selected) for item in display])
+            return
+        if not isinstance(self.control, Select):
             return
         previous = self.control.value
         if isinstance(previous, str) and previous not in display:
@@ -303,15 +315,11 @@ class ValueEditor(Vertical):
             )
         )
 
-    def _number_error(self, message: str) -> None:
-        self.error_label.update(message)
-        raise ActionError(ErrorView(text=message, fields=(((self.key,), message),)))
-
     def value(self) -> JsonValue:
         spec = self.spec
         if self.optional_switch is not None and not self.optional_switch.value:
             return None
-        if spec.type == "object":
+        if spec.type is EditorKind.RECORD:
             return {
                 field.key: value
                 for field in self.fields
@@ -320,12 +328,12 @@ class ValueEditor(Vertical):
                 or field.key in spec.required
             }
         if isinstance(self.control, SelectionList):
-            choices = self.spec.items.resolve(self.definitions).enum if self.spec.items else []
+            choices = self.spec.items.enum if self.spec.items else []
             return [
                 next((v for v in choices if str(v) == entry), entry)
                 for entry in self._selection(self.control)
             ]
-        if spec.type == "array":
+        if spec.type is EditorKind.LIST:
             return [item.value() for item in self.fields]
         if isinstance(self.control, Switch):
             return self.control.value
@@ -340,19 +348,6 @@ class ValueEditor(Vertical):
             )
         if isinstance(self.control, Input):
             raw = self.control.value
-            if spec.type in ("integer", "number"):
-                if not raw:
-                    return None
-                try:
-                    number = int(raw) if spec.type == "integer" else float(raw)
-                except ValueError:
-                    self._number_error("Enter a valid number.")
-                    raise ValueError("Enter a valid number.") from None
-                if (spec.minimum is not None and number < spec.minimum) or (
-                    spec.maximum is not None and number > spec.maximum
-                ):
-                    self._number_error("Enter a number inside the permitted range.")
-                return number
             return None if raw == "" and (self.nullable or self.initial is None) else raw
         if self.initial is None:
             raise ValueError(f"Unsupported field {self.label}")

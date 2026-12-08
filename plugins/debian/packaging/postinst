@@ -26,4 +26,4 @@ if [ ! -f "$environment/pyvenv.cfg" ]; then
 fi
 /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin "$uv" pip sync     "$package/environment-$arch.txt" --python "$environment/bin/python"     --offline --no-index --no-build --require-hashes --no-cache --no-config     --find-links "$package/wheelhouse/$arch"
 /usr/bin/env -i HOME=/root PATH=/usr/bin:/bin "$uv" pip check     --python "$environment/bin/python" --offline --no-config
-"$environment/bin/python" -I -B -c 'import setup_system.sdk, setup_plugin_debian, setup_plugin_linux'
+"$environment/bin/python" -I -B -c 'import setup_system.sdk, setup_system_plugin_debian, setup_system_plugin_linux'

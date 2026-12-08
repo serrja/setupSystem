@@ -10,7 +10,7 @@ requires-python = ">=3.12"
 dependencies = ["setup-system>=0.7.0.dev0,<1", "pexpect>=4.9,<5"]
 
 [project.entry-points."setup_system.plugins"]
-linux = "setup_plugin_linux:definition"
+linux = "setup_system_plugin_linux.definition:definition"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/setup_plugin_linux"]
+packages = ["setup_system_plugin_linux"]

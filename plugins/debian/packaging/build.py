@@ -19,7 +19,7 @@ import typer
 from packaging.utils import parse_wheel_filename
 
 PACKAGE = Path(__file__).resolve().parent
-RESOURCES = PACKAGE.parent / "src/setup_plugin_debian/resources"
+RESOURCES = PACKAGE.parent / "setup_system_plugin_debian/resources"
 RUNTIME = Path("usr/lib/setup-system")
 
 
