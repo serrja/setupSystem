@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-from importlib.resources import files as package_files
 from pathlib import Path
 
+import anyio
 from setup_system_plugin_linux.files.file_publication import digest, observe
 
 from setup_system.sdk.configuration import PluginSettings
 from setup_system.sdk.plugins import (
-    ActionServices,
     FileResourceKind,
     Inputs,
     Outcome,
@@ -18,9 +17,9 @@ from setup_system.sdk.plugins import (
     Resource,
     ResourceOwnership,
     Result,
-    run_sync,
 )
-from setup_system_plugin_zsh.configuration.defaults import EXECUTABLE
+from setup_system.sdk.plugins.context import require_context
+from setup_system_plugin_zsh.configuration.settings import Settings
 from setup_system_plugin_zsh.models import Startup
 from setup_system_plugin_zsh.runtime import (
     _snapshot,
@@ -31,10 +30,9 @@ from setup_system_plugin_zsh.runtime import (
 )
 
 
-class PluginActions(ActionServices):
-    package_folder = Path(str(package_files("setup_system_plugin_zsh").joinpath("resources")))
-
-    executable = str(EXECUTABLE)
+class PluginActions:
+    def __init__(self, context: PluginContext | None) -> None:
+        self.context = context
 
     async def plan_startup(
         self,
@@ -43,14 +41,18 @@ class PluginActions(ActionServices):
         inputs: Inputs,
         context: PluginContext | None,
     ) -> Plan:
-        return await run_sync(self.check_startup, Startup.model_validate(inputs.model_dump()))
+        if not isinstance(settings, Settings):
+            raise ValueError("Expected Zsh settings")
+        return await anyio.to_thread.run_sync(
+            self.check_startup, settings, Startup.model_validate(inputs.model_dump())
+        )
 
-    def check_startup(self, inputs: Startup) -> Plan:
-        status = inspect_shell()
+    def check_startup(self, settings: Settings, inputs: Startup) -> Plan:
+        status = inspect_shell(settings.executable)
         if not status.zsh:
             return Plan(outcome=Outcome.BLOCKED, summary="Install Zsh first")
-        terminal = inputs.environment[0].value if inputs.environment else "xterm-256color"
-        validate_shell(self.io, self.package_folder, status.zsh, inputs.flags, terminal)
+        terminal = inputs.environment[0].value if inputs.environment else settings.terminal
+        validate_shell(require_context(self.context).io, settings, inputs.flags, terminal)
         return Plan(
             outcome=Outcome.NO_CHANGES, summary="Verified the selected native Zsh startup modes"
         )
@@ -62,13 +64,15 @@ class PluginActions(ActionServices):
         inputs: Inputs,
         context: PluginContext | None,
     ) -> Plan:
-        return await run_sync(self.configuration)
+        if not isinstance(settings, Settings):
+            raise ValueError("Expected Zsh settings")
+        return await anyio.to_thread.run_sync(self.configuration, settings)
 
-    def configuration(self) -> Plan:
-        status = inspect_shell()
+    def configuration(self, settings: Settings) -> Plan:
+        status = inspect_shell(settings.executable)
         if status.zsh is None:
             return Plan(outcome=Outcome.BLOCKED, summary="Install Zsh first")
-        desired, _, changes = _snapshot(self.package_folder, status)
+        desired, _, changes = _snapshot(status, settings)
         rows = []
         for path, data in desired.items():
             original = observe(path)
@@ -110,9 +114,11 @@ class PluginActions(ActionServices):
         plan: Plan,
         context: PluginContext,
     ) -> Result:
-        return await run_sync(self.configure, plan)
+        if not isinstance(settings, Settings):
+            raise ValueError("Expected Zsh settings")
+        return await anyio.to_thread.run_sync(self.configure, settings, plan)
 
-    def configure(self, plan: Plan) -> Result:
+    def configure(self, settings: Settings, plan: Plan) -> Result:
         files = [r for r in plan.resources if r.kind == FileResourceKind.FILE]
         directory = next(r for r in plan.resources if r.kind == FileResourceKind.DIRECTORY)
         if Path(directory.identity).exists() != (directory.before == "present"):
@@ -126,7 +132,7 @@ class PluginActions(ActionServices):
             for r, state in zip(files, current.values(), strict=True)
         ):
             return Result(outcome=Outcome.BLOCKED, message="Shell startup files changed")
-        apply_shell(self.io, self.package_folder, reviewed=current)
+        apply_shell(require_context(self.context).io, settings, reviewed=current)
         return Result(
             outcome=Outcome.CHANGED,
             message="Zsh configuration published",
@@ -153,7 +159,7 @@ class PluginActions(ActionServices):
                 if r.kind == FileResourceKind.DIRECTORY
             )
 
-        ok = await run_sync(matches)
+        ok = await anyio.to_thread.run_sync(matches)
         return Result.observed(
             outcome=Outcome.COMPLETE if ok else Outcome.PARTIAL,
             message="Shell fragment readback complete" if ok else "Shell fragments differ",

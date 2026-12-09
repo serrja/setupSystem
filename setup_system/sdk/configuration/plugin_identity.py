@@ -16,8 +16,14 @@ def validate_prefixes(plugin_ids: Iterable[str]) -> None:
     seen: dict[str, str] = {}
     for plugin_id in plugin_ids:
         prefix = plugin_env_prefix(plugin_id)
-        if prefix in seen:
-            raise ValueError(
-                f"Duplicate plugin identity or env prefix: {seen[prefix]} / {plugin_id}"
-            )
+        conflict = next(
+            (
+                name
+                for value, name in seen.items()
+                if prefix.startswith(value) or value.startswith(prefix)
+            ),
+            None,
+        )
+        if conflict is not None:
+            raise ValueError(f"Conflicting plugin environment namespaces: {conflict} / {plugin_id}")
         seen[prefix] = plugin_id

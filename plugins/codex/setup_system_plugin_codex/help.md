@@ -8,11 +8,7 @@ Install resolves a stable Linux release for the native architecture, verifies th
 
 ## ⚙️ Configuration
 
-Choose user settings or an explicit Git checkout. Account-visible models and effort levels come from the client's read-only stdio model list. The plugin preserves other TOML keys and only merges engineering instructions when selected. Inherit preserves existing sandbox and approval choices. The built-in `:read-only` and `:workspace` profiles can be selected explicitly. Existing custom permission tables stay in the file. [Configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference) · [Codex app server](https://learn.chatgpt.com/docs/app-server).
-
-## 🔐 Accounts
-
-Choose Sign in for the official binary installed by this plugin. The action verifies its installed file digest before opening the native terminal and checks the client’s login status afterwards. For a separately installed binary or a session without a supported local terminal, follow the displayed command in your trusted terminal. The managed client passes the documented `cli_auth_credentials_store="keyring"` override to login, status and logout. For subsequent interactive sessions, select the same keyring mode in your Codex configuration. Setup System leaves this persistent choice to you. [Authentication](https://learn.chatgpt.com/docs/auth).
+Choose user settings or an explicit Git checkout. Account-visible models and effort levels come from the client's read-only stdio model list. The plugin preserves other TOML keys and merges a selected local instructions document after checking its SHA-256. Inherit preserves existing sandbox and approval choices. The built-in `:read-only` and `:workspace` profiles can be selected explicitly. Existing custom permission tables stay in the file. [Configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference) · [Codex app server](https://learn.chatgpt.com/docs/app-server).
 
 ## 🧩 MCP and skills
 

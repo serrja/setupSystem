@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from functools import partial
+
+import anyio
 from setup_system_plugin_linux.posix.commands import command
 
 from setup_system.sdk.plugins import (
@@ -13,9 +16,7 @@ from setup_system.sdk.plugins import (
     ResourceOwnership,
     Result,
     bounded,
-    run_sync,
 )
-from setup_system.sdk.plugins.delegation import delegated_plan
 from setup_system_plugin_docker.adapters.status import submitted
 from setup_system_plugin_docker.configuration.settings import Settings
 from setup_system_plugin_docker.enums import DockerAction, DockerResource, EngineMode
@@ -27,7 +28,7 @@ async def system_plan(call: ActionCall[Settings, Inputs]) -> Plan:
         return Plan(outcome=Outcome.BLOCKED, summary="Select rootful daemon mode first")
     if call.context is None:
         raise ValueError("System service planning requires a provider context")
-    return await delegated_plan(call.action_id, call.inputs, call.context)
+    return await call.context.plan_declared(call.action_id, call.inputs)
 
 
 @bounded
@@ -39,7 +40,7 @@ def user_plan(call: ActionCall[Settings, Inputs]) -> Plan:
         )
     rc, state = command(
         call.io,
-        "/usr/bin/systemctl",
+        str(call.settings.systemctl),
         "--user",
         "show",
         "docker.service",
@@ -79,7 +80,7 @@ def transition(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:
     action_id = call.action_id
     rc, _ = command(
         call.io,
-        "/usr/bin/systemctl",
+        str(call.settings.systemctl),
         "--user",
         USER_SERVICE_TRANSITIONS[DockerAction(action_id)][0],
         "docker.service",
@@ -88,16 +89,18 @@ def transition(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:
 
 
 async def verify_user(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:
-    rc, actual = await run_sync(
-        command,
-        call.io,
-        "/usr/bin/systemctl",
-        "--user",
-        "show",
-        "docker.service",
-        "--property=ActiveState",
-        "--value",
-        capture=True,
+    rc, actual = await anyio.to_thread.run_sync(
+        partial(
+            command,
+            call.io,
+            str(call.settings.systemctl),
+            "--user",
+            "show",
+            "docker.service",
+            "--property=ActiveState",
+            "--value",
+            capture=True,
+        )
     )
     ok = rc == 0 and actual.strip() == USER_SERVICE_TRANSITIONS[DockerAction(call.action_id)][1]
     return Result.observed(

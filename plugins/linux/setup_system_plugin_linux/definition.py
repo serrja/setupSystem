@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from setup_system.sdk.plugins import ActionServices, PluginContext, PluginDefinition
+from setup_system.sdk.plugins import PluginContext, PluginDefinition
 from setup_system_plugin_linux.configuration.settings import Settings as Settings
 
 
@@ -16,6 +16,5 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
     return PluginDefinition(
         name="Linux",
         settings_model=Settings,
-        services=ActionServices(context),
         authorization=LinuxAuthorization(),
     )

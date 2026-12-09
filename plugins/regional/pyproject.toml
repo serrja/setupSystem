@@ -8,7 +8,7 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "Independent Debian regional settings"
 license = "MIT"
-dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system-debian-platform>=1,<2", "setup-system>=0.7.0.dev0,<1"]
+dependencies = ["setup-system-debian-platform>=1,<2", "setup-system>=0.7.0.dev0,<1"]
 
 [project.entry-points."setup_system.plugins"]
 regional = "setup_system_plugin_regional.definition:definition"

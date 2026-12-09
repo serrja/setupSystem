@@ -5,7 +5,6 @@ from .forget_subscription import ForgetSubscription
 from .public_route import PublicRoute
 from .route import Route
 from .subscription import Subscription
-from .subscription_id import SubscriptionID
 
 __all__ = (
     "ForgetAll",
@@ -13,5 +12,4 @@ __all__ = (
     "PublicRoute",
     "Route",
     "Subscription",
-    "SubscriptionID",
 )

@@ -6,36 +6,35 @@ import os
 import platform
 import pwd
 import shlex
-import shutil
 import tempfile
 from pathlib import Path
 
-from setup_system_desktop_theme.palette import palette
 from setup_system_plugin_linux.files.file_publication import FileState, digest, observe
 from setup_system_plugin_linux.files.managed_files import apply_files, changed_files
 from setup_system_plugin_linux.files.managed_text import managed_block
-from setup_system_plugin_linux.files.templates import render_asset
 from setup_system_plugin_linux.files.user_storage import inside_home
 
 from setup_system.sdk.paths import user_paths
 from setup_system.sdk.processes import ThreadIO
+from setup_system_plugin_zsh.configuration.settings import Settings
 from setup_system_plugin_zsh.facts import ShellStatus
 
 
-def inspect_shell() -> ShellStatus:
+def inspect_shell(executable: Path) -> ShellStatus:
     """Read the real account record and the host's registered shells."""
     if platform.system() != "Linux" or os.getuid() == 0:
         raise ValueError("User Zsh apply requires a non-root Linux account")
     account = pwd.getpwuid(os.getuid())
     home = Path(account.pw_dir).resolve()
     zdotdir = os.environ.get("ZDOTDIR")
-    startup_dir = Path(zdotdir).expanduser().resolve() if zdotdir else home
-    if not startup_dir.is_relative_to(home) or not startup_dir.is_dir():
+    startup_dir = Path(zdotdir) if zdotdir else home
+    if (
+        not startup_dir.is_absolute()
+        or not startup_dir.resolve().is_relative_to(home)
+        or not startup_dir.is_dir()
+    ):
         raise ValueError("ZDOTDIR must be an existing directory inside the current home")
-    command = shutil.which("zsh")
-    zsh = Path(command).absolute() if command else None
-    if zsh is not None and (not zsh.is_file() or not os.access(zsh, os.X_OK)):
-        zsh = None
+    zsh = executable if executable.is_file() and os.access(executable, os.X_OK) else None
     registered = False
     if zsh is not None:
         registered = str(zsh) in {
@@ -54,35 +53,35 @@ def inspect_shell() -> ShellStatus:
 
 
 def _targets(
-    root: Path,
     status: ShellStatus,
+    settings: Settings,
     *,
     expected: dict[Path, FileState | None] | None = None,
     config_home: Path | None = None,
 ) -> dict[Path, bytes]:
-    assets = root / "assets"
-    if not (assets / "init.zsh").is_file():
-        raise ValueError("Installed setupSystem package has no Zsh assets")
-    config_home = config_home or user_paths().config_dir
-    if not config_home.resolve().is_relative_to(status.home):
-        raise ValueError("XDG_CONFIG_HOME outside home requires a scoped install")
-    targets = {
-        config_home / "zsh" / source.name: (
-            render_asset(source, palette()) if source.name == "prompt.zsh" else source.read_bytes()
+    history = (
+        user_paths().state_dir if config_home is None else status.home / ".local/state"
+    ) / "zsh/history"
+    targets: dict[Path, bytes] = {}
+    configured_paths = []
+    if settings.module_directory is not None:
+        modules = shlex.quote(str(settings.module_directory))
+        configured_paths.append(f"module_path=( {modules} $module_path )")
+    if settings.completion_directory is not None:
+        functions = shlex.quote(str(settings.completion_directory))
+        configured_paths.extend((f"fpath=( {functions}/**/*(N/) {functions} )", "_compdir=''"))
+    interactive = "\n".join(
+        (
+            *configured_paths,
+            f"HISTFILE={shlex.quote(str(history))}",
+            f"HISTSIZE={settings.history_size}",
+            f"SAVEHIST={settings.save_history}",
+            "setopt HIST_IGNORE_DUPS",
+            "autoload -Uz compinit",
+            "compinit -D",
         )
-        for source in assets.glob("*.zsh")
-    }
-    startup = {
-        ".zshenv": ": 'setupSystem: no non-interactive initialization'",
-        ".zprofile": (
-            "if [[ -r ${XDG_CONFIG_HOME:-$HOME/.config}/zsh/environment.zsh ]]; then "
-            'source "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/environment.zsh"; fi'
-        ),
-        ".zshrc": (
-            "if [[ -r ${XDG_CONFIG_HOME:-$HOME/.config}/zsh/init.zsh ]]; then "
-            'source "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/init.zsh"; fi'
-        ),
-    }
+    )
+    startup = {".zshrc": interactive}
     for name, body in startup.items():
         path = status.startup_dir / name
         if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -105,39 +104,25 @@ def _targets(
 
 
 def _snapshot(
-    root: Path, status: ShellStatus
+    status: ShellStatus, settings: Settings
 ) -> tuple[dict[Path, bytes], dict[Path, FileState | None], set[Path]]:
     expected: dict[Path, FileState | None] = {}
-    targets = _targets(root, status, expected=expected)
+    targets = _targets(status, settings, expected=expected)
     return targets, expected, set(changed_files(targets, expected=expected) or ())
-
-
-def plan_shell(root: Path) -> tuple[ShellStatus, list[tuple[Path, str]]]:
-    """Check current ownership and compare desired bytes without writing or downloading."""
-    status = inspect_shell()
-    targets, _, changes = _snapshot(root, status)
-    return status, [
-        (path, "change" if path in changes else "unchanged") for path in sorted(targets)
-    ]
 
 
 def validate_shell(
     io: ThreadIO,
-    root: Path,
-    zsh: Path,
-    flags: tuple[str, ...] = ("-c", "-ic", "-lic"),
-    terminal: str = "xterm-256color",
+    settings: Settings,
+    flags: tuple[str, ...],
+    terminal: str,
 ) -> None:
     """Exercise interactive and login startup with isolated user directories."""
+    zsh = settings.executable
     with tempfile.TemporaryDirectory(prefix="setup-shell-") as temporary:
         home = Path(temporary)
         config = home / ".config/zsh"
         config.mkdir(parents=True)
-        install = zsh.resolve().parents[2]
-        if (install / "usr/share/zsh/functions").is_dir():
-            link = home / ".local/opt/zsh"
-            link.parent.mkdir(parents=True)
-            link.symlink_to(install)
         (home / ".local/state/zsh").mkdir(parents=True)
         isolated = ShellStatus(
             user="test",
@@ -147,9 +132,13 @@ def validate_shell(
             zsh=zsh,
             registered=False,
         )
-        for path, content in _targets(root, isolated, config_home=home / ".config").items():
+        for path, content in _targets(isolated, settings, config_home=home / ".config").items():
             path.write_bytes(content)
-            io.command([str(zsh), "-f", "-n", str(path)], stream_output=True, timeout=10)
+            io.command(
+                [str(zsh), "-f", "-n", str(path)],
+                stream_output=True,
+                timeout=settings.timeout_seconds,
+            )
         env = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "LC_ALL": "C.UTF-8",
@@ -167,16 +156,16 @@ def validate_shell(
             command = "print -r -- noninteractive" if flag == "-c" else "whence -w compdef"
             invocation = [str(zsh), flag, command]
             if flag != "-c":
-                script = shutil.which("script")
-                if script is None:
+                script = settings.script_executable
+                if not os.access(script, os.X_OK):
                     raise RuntimeError("PTY-backed Zsh startup check requires script")
-                invocation = [script, "-q", "-e", "-c", shlex.join(invocation), "/dev/null"]
+                invocation = [str(script), "-q", "-e", "-c", shlex.join(invocation), "/dev/null"]
             result = io.command(
                 invocation,
                 cwd=home,
                 env=env,
                 check=False,
-                timeout=15,
+                timeout=settings.timeout_seconds,
             )
             output = result.stdout + result.stderr
             warning = next(
@@ -204,14 +193,14 @@ def history_directory(status: ShellStatus) -> Path:
 
 
 def apply_shell(
-    io: ThreadIO, root: Path, *, reviewed: dict[Path, FileState | None] | None = None
+    io: ThreadIO, settings: Settings, *, reviewed: dict[Path, FileState | None] | None = None
 ) -> tuple[list[tuple[Path, str]], ShellStatus]:
     """Preserve the current shell, history and text outside managed startup blocks."""
-    status = inspect_shell()
+    status = inspect_shell(settings.executable)
     if status.zsh is None:
         raise ValueError("Installed Zsh executable is required")
     history_dir = history_directory(status)
-    targets, expected, changes = _snapshot(root, status)
+    targets, expected, changes = _snapshot(status, settings)
     if reviewed is not None:
         if targets.keys() != reviewed.keys() or any(
             observe(path) != state for path, state in reviewed.items()
@@ -219,6 +208,6 @@ def apply_shell(
             raise ValueError("Shell configuration changed after confirmation")
         expected = reviewed
     results = [(path, "changed" if path in changes else "unchanged") for path in targets]
-    validate_shell(io, root, status.zsh)
+    validate_shell(io, settings, ("-c", "-ic", "-lic"), settings.terminal)
     apply_files(targets, expected=expected, directories=(history_dir,))
     return results, status

@@ -4,9 +4,10 @@ from typing import TYPE_CHECKING
 
 from pydantic import Field
 
-from setup_system.sdk._permissions import Permission
-from setup_system.sdk._validation import ActionId, Identifier, Inputs, Values
+from setup_system.sdk._validation import ActionId, Identifier, Values
 from setup_system.sdk.enums import CancellationPolicy
+from setup_system.sdk.enums.permission import Permission
+from setup_system.sdk.models.inputs import Inputs
 from setup_system.sdk.models.resource import Resource
 
 if TYPE_CHECKING:

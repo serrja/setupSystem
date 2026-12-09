@@ -1,6 +1,6 @@
 # 🧩 Workstation applications
 
-Choose an extension to inspect its settings, supported actions.
+Choose an extension to inspect its settings and supported actions.
 
 ## 🧩 Installed extensions
 
@@ -9,12 +9,12 @@ Select a program in the catalog. Its Overview identifies the extension, and Chec
 | Plugin | Actions |
 | --- | --- |
 | Git | Configure conditional identities, apply an author identity and manage hosting keys. |
-| GitHub CLI | Install gh, sign in to a selected host, check accounts or sign out. |
+| GitHub CLI | Install, update, inspect or remove GitHub CLI using the selected package provider. |
 | Docker | Choose daemon mode, manage services and contexts or review one unused image for removal. |
 | Codex | Install the official CLI, choose client-supported models and apply configuration per user or project. |
 | Happ | Manage named subscription references and export routing rules for native import. |
-| Snap | Prepare snapd and check, install, update or remove Firefox, Neovim, Obsidian, Spotify and Telegram Desktop from the pinned Store catalog. |
-| ChatGPT | Review the official signed package and open native account or settings instructions. |
+| Snap | Prepare snapd and check, install, update or remove applications from the administrator-approved catalog. |
+| ChatGPT | Install through the selected package provider and its approved signed source. |
 
 ## 🧹 User data and removal
 

@@ -47,3 +47,9 @@ The table lists the host's defined status values. An ordinary Quit returns 0 eve
 | 130 | Interruption |
 
 The interactive UI requires a supported terminal. `--version` and `--help` work through redirects and pipes.
+
+## Process exit status
+
+An ordinary close or `--help`/`--version` returns 0. A fatal startup or runtime failure returns 1.
+The CLI parser returns 2 for invalid arguments. A process SIGINT returns 130 after cleanup.
+Cancelling an operation or authorization updates the operation result and leaves the UI open.

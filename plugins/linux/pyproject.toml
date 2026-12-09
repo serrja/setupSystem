@@ -14,3 +14,6 @@ linux = "setup_system_plugin_linux.definition:definition"
 
 [tool.hatch.build.targets.wheel]
 packages = ["setup_system_plugin_linux"]
+
+[project.entry-points."setup_system.native"]
+linux = "setup_system_plugin_linux.posix.mechanics:LinuxMechanics"

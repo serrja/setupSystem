@@ -49,3 +49,27 @@ ERROR_PLATFORM_CONTEXT_UNAVAILABLE = ErrorDefinition(
     area=ErrorArea.PROVIDER_RESOLUTION,
     message="This action requires an enabled platform context provider",
 )
+
+ERROR_PLUGIN_CONTEXT_REQUIRED = ErrorDefinition(
+    code="PLUGIN_CONTEXT_REQUIRED",
+    area=ErrorArea.PROVIDER_RESOLUTION,
+    message="The action requires a bound extension context",
+)
+
+ERROR_SECRET_UNAVAILABLE = ErrorDefinition(
+    code="SECRET_UNAVAILABLE",
+    area=ErrorArea.AUTHORIZATION,
+    message="The selected secret is unavailable in the system keyring",
+)
+
+
+class SecretUnavailableError(SetupError):
+    def __init__(self) -> None:
+        super().__init__(ERROR_SECRET_UNAVAILABLE)
+
+
+ERROR_RELEASE_ASSET_UNAVAILABLE = ErrorDefinition(
+    code="RELEASE_ASSET_UNAVAILABLE",
+    area=ErrorArea.DOWNLOAD,
+    message="The selected release has no unique digest-pinned asset with this name",
+)

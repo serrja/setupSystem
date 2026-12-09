@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
-from setup_system_plugin_snap.store import Publisher
+from setup_system_plugin_snap.models.publisher import Publisher
 from setup_system_plugin_snap.types.catalog_types import Confinement
 
 

@@ -25,7 +25,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
     return PluginDefinition(
         name="Greeter",
         settings_model=Settings,
-        services=services,
         actions=(
             ActionDefinition(
                 Action(
@@ -35,8 +34,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     step_key="check",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -51,7 +48,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 ),
                 Inputs,
                 services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -66,7 +62,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 ),
                 Inputs,
                 services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -81,7 +76,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 ),
                 PackageSelection,
                 services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(

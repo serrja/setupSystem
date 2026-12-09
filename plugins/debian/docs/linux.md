@@ -1,11 +1,27 @@
-# 🔐 Linux execution boundaries
+# Debian native operations
 
-Run `setup-system` in an interactive terminal as the normal workstation account. The shell owns active plugin operations. Use **Inspect** to read local facts. A plan can query release metadata, simulate packages and render files in a temporary run directory. **Save** writes the current plugin settings. [Configuration](../../../docs/configuration.md)
+The Debian package installs the runtime under `/var/lib/setup-system/python`. Its protected
+launcher and platform probe are console entry points from the pinned offline wheelhouse.
+The launcher accepts reviewed typed requests and uses sudo for a fixed set of root modules.
+The password comes from the current user's authorization prompt through the controlling terminal.
+The reviewed request travels on a separate standard input stream.
 
-## 🔐 When a task needs root
+Provision a root-owned regular file at `/etc/setup-system/runtime.env` before using the native
+helpers. The directory and file must be readable by the invoking account and writable only by
+root. Copy the relevant process and download settings from the source distribution's dotenv
+example. For Snap application operations, supply the approved catalog and Snap settings in the
+protected profile as well. Choose and configure the user's dotenv file separately. Set
+`SETUP_SYSTEM_PACKAGE_UV_EXECUTABLE` to an approved absolute uv executable. The packaged uv
+is available at `/usr/lib/setup-system/runtime/uv/<architecture>/uv`.
 
-System changes require the installed Debian package. After confirmation, the app passes a one-use password to Ansible's hidden local prompt. Debian supplies the system interpreter and Ansible. The installed recipes and helpers live under `/usr/lib/setup-system`. Only designated system tasks request root. Personal files and editor, shell and project configuration run under the workstation account.
+APT uses the protected `/etc/apt/sources.list.d/debian.sources` configuration. Use HTTPS
+`deb` stanzas with `URIs`, `Suites`, `Components`, and `Signed-By` fields. Provide the Debian
+suites your operations require, including backports if applicable. `Signed-By` identifies an
+absolute protected keyring. The backend builds private indexes, pins the reviewed versions and
+checks the archive digests before dpkg can apply changes.
 
-Current native actions use `sudo`: the operation prompt asks for the password accepted by sudo for the account running setup-system, normally that account's login password. A sudo policy configured to authenticate as root can instead require the root password. The separate package delivery command supports `--auth su`, which asks for the root password. Ansible creates its controller home inside a private per-operation temporary directory; package-owned roles and collections under `/usr/share/ansible` remain read-only.
+For ChatGPT, an administrator must approve the package vendor and provide
+`/etc/setup-system/apt/chatgpt.sources` with its approved signing key. An absent or invalid source
+blocks Preview. GitHub CLI uses the selected Debian sources.
 
-Use the result and the affected paths when assessing a failed or interrupted change. Use the native Debian tools to inspect package state. [Debian target](install.md) · [Architecture](../../../docs/architecture.md)
+Verify hardware, graphical login and boot changes on a separately authorized disposable target.

@@ -6,10 +6,12 @@ import os
 import re
 import subprocess
 
+import anyio
 import httpx
 import yaml
 from setup_system_debian_platform.native import TOOL, current_target
 from setup_system_debian_platform.tool import query
+from setup_system_plugin_linux.posix.system_paths import protected
 
 from setup_system.sdk.plugins import (
     Outcome,
@@ -20,15 +22,16 @@ from setup_system.sdk.plugins import (
     ResourceOwnership,
     Result,
     Values,
-    run_sync,
 )
 from setup_system.sdk.processes import ThreadIO
 from setup_system.sdk.system import CapabilityRequest
 from setup_system_plugin_snap import daemon
-from setup_system_plugin_snap.catalog import Selection, catalog
+from setup_system_plugin_snap.catalog import catalog
+from setup_system_plugin_snap.configuration.settings import Settings
 from setup_system_plugin_snap.enums import SnapAction, SnapResource
 from setup_system_plugin_snap.models.approval import Approval as Approval
 from setup_system_plugin_snap.models.approved_change import ApprovedChange as ApprovedChange
+from setup_system_plugin_snap.models.selection import Selection
 from setup_system_plugin_snap.store import Revision, StoreSpec, latest
 from setup_system_plugin_snap.types.catalog_types import CatalogIdentity
 
@@ -59,8 +62,8 @@ async def platform_facts(context: PluginContext | None, detail: str = "target") 
     )
 
 
-def expected_identity(name: str) -> CatalogIdentity | None:
-    entry = catalog().get(name)
+def expected_identity(settings: Settings, name: str) -> CatalogIdentity | None:
+    entry = catalog(settings.catalog_entries).get(name)
     if entry:
         return (
             entry.snap_id,
@@ -71,12 +74,13 @@ def expected_identity(name: str) -> CatalogIdentity | None:
     return SYSTEM_IDENTITY if name == SYSTEM_SNAP else None
 
 
-async def observation(io: ThreadIO, item: daemon.Native) -> Revision:
-    identity = expected_identity(item.name)
+async def observation(io: ThreadIO, settings: Settings, item: daemon.Native) -> Revision:
+    identity = expected_identity(settings, item.name)
     if identity and item.id != identity[0]:
         raise ValueError("The installed application has a different Store identity")
     return await daemon.actual(
         io,
+        settings,
         item,
         identity[1] if identity else None,
         identity[2] if identity else "verified",
@@ -98,6 +102,7 @@ async def inventory(local: httpx.AsyncClient) -> tuple[dict[str, daemon.Native],
 
 async def plan_selection(
     io: ThreadIO,
+    settings: Settings,
     action: SnapAction,
     selection: Selection,
     local: httpx.AsyncClient,
@@ -112,11 +117,13 @@ async def plan_selection(
             raise ValueError("Expected platform architecture")
         arch = raw_arch
     elif os.geteuid() == 0:
-        arch, supported = await run_sync(current_target, io)
+        arch, supported = await anyio.to_thread.run_sync(current_target, io)
     else:
         raise ValueError("The Snap action requires a selected platform provider")
-    entries = catalog()
+    entries = catalog(settings.catalog_entries)
     selected = selection.applications
+    if not set(selected) <= entries.keys():
+        raise ValueError("Select applications from the approved Snap catalog")
     if not supported or any(arch not in entries[name].platforms for name in selected):
         return Plan(
             outcome=Outcome.BLOCKED,
@@ -136,10 +143,10 @@ async def plan_selection(
         if name in path or len(path) + len(visited) >= 48:
             raise ValueError("The snap dependency graph is ambiguous or too large")
         path.add(name)
-        identity = expected_identity(name)
+        identity = expected_identity(settings, name)
         if name in present_names and name not in current:
             raise ValueError("Inspect the installed inactive revisions before proceeding")
-        observed = await observation(io, current[name]) if name in current else None
+        observed = await observation(io, settings, current[name]) if name in current else None
         old = observed.model_dump_json() if observed else None
         desired = old
         effect = ResourceEffect.ENSURE
@@ -177,7 +184,9 @@ async def plan_selection(
                 elif os.geteuid() == 0:
                     version = None
                     for package_name in entries[name].debian_packages:
-                        version = await run_sync(query, io, TOOL, "installed", package_name)
+                        version = await anyio.to_thread.run_sync(
+                            query, io, TOOL, "installed", package_name
+                        )
                         if version:
                             break
                 else:
@@ -186,7 +195,7 @@ async def plan_selection(
                     raise ValueError(
                         "Review the existing Debian application before switching to Snap"
                     )
-            target, spec = await latest(store, name, arch, identity)
+            target, spec = await latest(store, settings, name, arch, identity)
             specs[name] = spec
             requirements = spec.requirements()
             if name != SYSTEM_SNAP:
@@ -234,21 +243,27 @@ async def plan_selection(
 
 
 async def preview(
-    io: ThreadIO, action: SnapAction, selection: Selection, context: PluginContext | None
+    io: ThreadIO,
+    settings: Settings,
+    action: SnapAction,
+    selection: Selection,
+    context: PluginContext | None,
 ) -> Plan:
     try:
         async with (
             daemon.connection() as local,
-            httpx.AsyncClient(timeout=10, trust_env=False) as store,
+            httpx.AsyncClient(timeout=settings.store_timeout, trust_env=False) as store,
         ):
-            return await plan_selection(io, action, selection, local, store, context)
+            return await plan_selection(io, settings, action, selection, local, store, context)
     except FAILURES as failure:
         raise RuntimeError(
             "Snap preview could not verify snapd revisions and Store dependencies"
         ) from failure
 
 
-async def readback(io: ThreadIO, local: httpx.AsyncClient, plan: Plan) -> Result:
+async def readback(
+    io: ThreadIO, settings: Settings, local: httpx.AsyncClient, plan: Plan
+) -> Result:
     installed = await inventory(local)
     active, present_names = ({}, set()) if installed is None else installed
     checked = []
@@ -256,7 +271,7 @@ async def readback(io: ThreadIO, local: httpx.AsyncClient, plan: Plan) -> Result
         item = active.get(resource.identity)
         expected = resource.after
         if item:
-            actual = (await observation(io, item)).model_dump_json()
+            actual = (await observation(io, settings, item)).model_dump_json()
             matches = actual == expected
         else:
             actual = None
@@ -270,18 +285,19 @@ async def readback(io: ThreadIO, local: httpx.AsyncClient, plan: Plan) -> Result
     )
 
 
-async def apply(io: ThreadIO, approval: Approval) -> None:
+async def apply(io: ThreadIO, settings: Settings, approval: Approval) -> None:
     if os.geteuid() != 0 or approval.action not in (
         SnapAction.INSTALL_APPS,
         SnapAction.UPDATE_APPS,
         SnapAction.REMOVE_APPS,
     ):
         raise ValueError("A reviewed administrative Snap action is required")
+    protected(settings.executable, directory=False)
     async with (
         daemon.connection() as local,
-        httpx.AsyncClient(timeout=10, trust_env=False) as store,
+        httpx.AsyncClient(timeout=settings.store_timeout, trust_env=False) as store,
     ):
-        plan = await plan_selection(io, approval.action, approval.selection, local, store)
+        plan = await plan_selection(io, settings, approval.action, approval.selection, local, store)
         if plan != approval.plan or plan.outcome is not Outcome.READY:
             raise ValueError(
                 "The platform, catalog release or installed state changed after confirmation"
@@ -292,7 +308,10 @@ async def apply(io: ThreadIO, approval: Approval) -> None:
                 completed
                 and (
                     await readback(
-                        io, local, Plan(summary="Completed revisions", resources=completed)
+                        io,
+                        settings,
+                        local,
+                        Plan(summary="Completed revisions", resources=completed),
                     )
                 ).outcome
                 is not Outcome.COMPLETE
@@ -303,7 +322,7 @@ async def apply(io: ThreadIO, approval: Approval) -> None:
             item = active.get(row.identity)
             if row.identity in present_names and item is None:
                 raise ValueError("The snap became inactive during the operation")
-            current = None if item is None else await observation(io, item)
+            current = None if item is None else await observation(io, settings, item)
             if (current.model_dump_json() if current else None) != row.before:
                 raise ValueError("The installed revision changed during the operation")
             if row.before == row.after:
@@ -312,12 +331,12 @@ async def apply(io: ThreadIO, approval: Approval) -> None:
             if row.effect is ResourceEffect.REMOVE:
                 if current is None:
                     raise ValueError("The selected snap disappeared")
-                await daemon.preserve_data(io, local, current)
+                await daemon.preserve_data(io, settings, local, current)
                 installed = await inventory(local)
                 item = None if installed is None else installed[0].get(current.name)
-                if item is None or await observation(io, item) != current:
+                if item is None or await observation(io, settings, item) != current:
                     raise ValueError("The snap changed while saving its data")
-                await daemon.checked_tool(io, "remove", current.name, transaction=True)
+                await daemon.checked_tool(io, settings, "remove", current.name, transaction=True)
             else:
                 if row.after is None:
                     raise ValueError("The confirmed Store revision is missing")
@@ -331,10 +350,12 @@ async def apply(io: ThreadIO, approval: Approval) -> None:
                 if current is None and desired.confinement == "classic":
                     command.append("--classic")
                 command.append(desired.name)
-                change = (await daemon.checked_tool(io, *command, transaction=True)).strip()
+                change = (
+                    await daemon.checked_tool(io, settings, *command, transaction=True)
+                ).strip()
                 if not re.fullmatch(r"[1-9][0-9]*", change):
                     raise ValueError("Snapd returned an unknown change identity")
-                await daemon.checked_tool(io, "watch", change, transaction=True)
+                await daemon.checked_tool(io, settings, "watch", change, transaction=True)
             completed.append(row)
-        if (await readback(io, local, plan)).outcome is not Outcome.COMPLETE:
+        if (await readback(io, settings, local, plan)).outcome is not Outcome.COMPLETE:
             raise ValueError("Snapd readback differs from the confirmed plan")

@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 from typing import ClassVar
 
+import anyio
 from pydantic import JsonValue
+from setup_system_debian_platform.native import NativeOperation
 from setup_system_debian_platform.packages import PackageResource
 
 from setup_system.sdk.access import Permission
@@ -23,12 +25,11 @@ from setup_system.sdk.plugins import (
     StepPlan,
     StepReview,
     Values,
-    run_sync,
 )
 from setup_system.sdk.processes import ThreadIO
 from setup_system.sdk.system import CapabilityRequest
 from setup_system_plugin_debian.adapters import cleanup as native
-from setup_system_plugin_debian.adapters.native import run_native_play
+from setup_system_plugin_debian.adapters.native import run_native_operation
 from setup_system_plugin_debian.adapters.platform import current_target
 from setup_system_plugin_debian.configuration.cleanup_catalog import CLEANUP_CATALOG
 from setup_system_plugin_debian.models.cleanup_input import CleanupInput as CleanupInput
@@ -79,7 +80,7 @@ def run_cleanup(io: ThreadIO, params: CleanupRequest, expected: Plan) -> None:
     if plan != expected:
         raise ValueError("Package inventory changed")
     if plan.outcome == Outcome.READY and confirmation is not None:
-        run_native_play(io, "debian", "@cleanup", confirmation.model_dump(mode="json"), "sudo")
+        run_native_operation(io, NativeOperation.CLEANUP, confirmation.model_dump(mode="json"))
 
 
 def readback(io: ThreadIO, params: CleanupRequest, rows: tuple[Resource, ...]) -> Result:
@@ -108,10 +109,10 @@ class CleanupProvider:
         if params.action == "choices":
             return {"choices": list[JsonValue](sorted(CLEANUP_CATALOG))}
         if params.action == "inspect":
-            arch, supported = await run_sync(current_target, context.io)
+            arch, supported = await anyio.to_thread.run_sync(current_target, context.io)
             if supported:
                 keys = list(CLEANUP_CATALOG)
-                present = await run_sync(
+                present = await anyio.to_thread.run_sync(
                     native.inventory, context.io, keys, native.Mode.REMOVE, arch
                 )
                 return {
@@ -130,15 +131,15 @@ class CleanupProvider:
         if params.evidence is not None:
             return {
                 "result": (
-                    await run_sync(readback, context.io, params, params.evidence)
+                    await anyio.to_thread.run_sync(readback, context.io, params, params.evidence)
                 ).model_dump(mode="json")
             }
-        plan, _ = await run_sync(cleanup_plan, context.io, params)
+        plan, _ = await anyio.to_thread.run_sync(cleanup_plan, context.io, params)
         return {"proposal": plan.model_dump(mode="json")}
 
     async def plan(self, request: CapabilityRequest, context: PluginContext) -> StepPlan:
         params = cleanup_request(request.payload)
-        plan, _ = await run_sync(cleanup_plan, context.io, params)
+        plan, _ = await anyio.to_thread.run_sync(cleanup_plan, context.io, params)
         return StepPlan(
             step_key=request.step_key,
             plugin_id=context.plugin_id,
@@ -152,4 +153,6 @@ class CleanupProvider:
         )
 
     async def readback(self, step: StepPlan, context: PluginContext) -> Result:
-        return await run_sync(readback, context.io, cleanup_request(step.payload), step.resources)
+        return await anyio.to_thread.run_sync(
+            readback, context.io, cleanup_request(step.payload), step.resources
+        )

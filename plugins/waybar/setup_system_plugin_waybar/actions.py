@@ -1,41 +1,40 @@
-"""Waybar workstation configuration and Debian packages."""
+"""Build the configuration for Waybar's native modules."""
 
 from __future__ import annotations
 
-from importlib.resources import files as package_files
 from pathlib import Path
 
-from setup_system_desktop_theme.palette import desktop_style
-from setup_system_desktop_theme.rendering import desktop_context, render_desktop
 from setup_system_plugin_linux.files.directories import user_directories
 
 from setup_system.sdk.configuration import PluginSettings
-from setup_system.sdk.plugins import ActionServices, Inputs
-from setup_system_plugin_waybar.configuration.defaults import EXECUTABLE
+from setup_system.sdk.plugins import Inputs
 from setup_system_plugin_waybar.configuration.settings import Settings
+from setup_system_plugin_waybar.models.panel_configuration import PanelConfiguration
 
-FOLDER = Path(str(package_files("setup_system_plugin_waybar").joinpath("resources")))
 
-
-class PluginActions(ActionServices):
-    executable = str(EXECUTABLE)
-
+class PluginActions:
     def mode(self, path: Path) -> int:
-        return 0o700 if path.suffix in {".sh", ".py"} or path.name == "start-hyprland" else 0o600
+        return 0o600
 
     def files(self, action_id: str, settings: PluginSettings, inputs: Inputs) -> dict[Path, bytes]:
         if not isinstance(settings, Settings):
             raise ValueError("Expected Waybar settings.")
-        paths = user_directories()
-        directory = paths["config"] / "hypr/setup-system"
-        context = desktop_context(paths)
-        style = desktop_style()
-        context.update(
-            panel_height=style.compact_panel_height if settings.compact else style.panel_height,
-            opacity=settings.opacity,
-            rounding=settings.rounding,
+        directory = user_directories()["config"] / "waybar"
+        panel = PanelConfiguration(
+            layer="top",
+            position="top",
+            height=settings.compact_height if settings.compact else settings.panel_height,
+            spacing=settings.spacing,
+            modules_left=("hyprland/workspaces",),
+            modules_center=("clock",),
+            modules_right=("pulseaudio", "network", "backlight", "battery", "tray"),
+        )
+        css = (
+            f"window#waybar {{ background-color: rgba(0, 0, 0, {settings.opacity:g}); "
+            f"border-radius: {settings.rounding}px; }}\n"
         )
         return {
-            directory / name: render_desktop(FOLDER / "assets" / name, context)
-            for name in ("waybar.json", "style.css", "panel.py", "brightness.sh")
+            directory / "config.jsonc": panel.model_dump_json(by_alias=True, indent=2).encode()
+            + b"\n",
+            directory / "style.css": css.encode(),
         }

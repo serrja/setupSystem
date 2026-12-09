@@ -7,34 +7,10 @@ import os
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
-from pydantic.alias_generators import to_camel
-
-
-class BuildTool(BaseModel):
-    model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True)
-
-    backend: Literal["hatchling.build"] = "hatchling.build"
-    backend_version: str
-    frontend: Literal["uv"] = "uv"
-    frontend_version: str
-    version_injection: Literal["uv version --frozen"] = "uv version --frozen"
-
-
-class Receipt(BaseModel):
-    model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True)
-
-    schema_version: Literal[1] = 1
-    allocation_sha256: str
-    run_id: str
-    run_attempt: str
-    source_sha: str
-    builder_job: Literal["release-builder"] = "release-builder"
-    builder_job_id: str
-    build_tool: BuildTool
-    files: list[dict[str, JsonValue]]
+from models.build_tool import BuildTool
+from models.receipt import Receipt
+from pydantic import JsonValue, TypeAdapter
 
 
 def main() -> None:

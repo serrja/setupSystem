@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Literal
-
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from setup_system.configuration import defaults
-from setup_system.sdk.types import PathAbs
+from setup_system.sdk.types import PathAbs, PositiveFloatValue, PositiveIntValue
 
 
 class Settings(BaseSettings):
@@ -19,10 +16,10 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
 
-    config_dir: PathAbs | None = defaults.CONFIG_DIR
-    data_dir: PathAbs | None = defaults.DATA_DIR
-    cache_dir: PathAbs | None = defaults.CACHE_DIR
-    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = defaults.LOG_LEVEL
-    plugin_dotenv: PathAbs | None = defaults.PLUGIN_DOTENV
+    config_dir: PathAbs | None = None
+    data_dir: PathAbs | None = None
+    cache_dir: PathAbs | None = None
     providers: dict[str, str] = Field(default_factory=dict)
-    ui_clear_on_exit: bool = defaults.UI_CLEAR_ON_EXIT
+    ui_clear_on_exit: bool
+    ui_choice_page_size: PositiveIntValue
+    ui_choice_debounce_seconds: PositiveFloatValue

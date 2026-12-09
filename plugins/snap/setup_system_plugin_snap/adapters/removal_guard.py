@@ -8,10 +8,10 @@ from pathlib import Path
 
 import anyio
 import httpx
-from setup_system_debian_platform.tool import verify_resource
+from setup_system_debian_platform.native import verify_installed_backend
 
-from setup_system.bootstrap import run_native
 from setup_system.sdk.processes import ThreadIO
+from setup_system.standalone import run_native
 from setup_system_plugin_snap.models.inventory import Inventory as Inventory
 
 SOCKET = Path("/run/snapd.socket")
@@ -37,12 +37,7 @@ def require_empty() -> None:
 
 
 def entry(io: ThreadIO) -> None:
-    verify_resource(
-        io,
-        Path("/usr/lib/setup-system/libexec/platform"),
-        Path(__file__),
-        "plugins/snap/setup_system_plugin_snap/adapters/removal_guard.py",
-    )
+    verify_installed_backend(io, Path(__file__))
     if os.geteuid() != 0:
         raise SystemExit(2)
     require_empty()

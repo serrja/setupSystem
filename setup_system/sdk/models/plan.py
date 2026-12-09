@@ -5,8 +5,8 @@ from typing import Self
 
 from pydantic import Field, JsonValue, TypeAdapter, model_validator
 
-from setup_system.sdk._validation import Inputs
 from setup_system.sdk.enums import Outcome
+from setup_system.sdk.models.inputs import Inputs
 from setup_system.sdk.models.resource import Resource
 from setup_system.sdk.models.step_plan import StepPlan
 

@@ -70,11 +70,6 @@ ERROR_PACKAGE_ENVIRONMENT_UNMANAGED = ErrorDefinition(
     area=ErrorArea.PACKAGE_CONNECTION,
     message="Start setup-system from a marked application environment before connecting a wheel",
 )
-ERROR_PACKAGE_TOOL_UNCONFIGURED = ErrorDefinition(
-    code="PACKAGE_TOOL_UNCONFIGURED",
-    area=ErrorArea.PACKAGE_CONNECTION,
-    message="Set SETUP_SYSTEM_UV to the absolute path of a supported uv executable",
-)
 ERROR_UI_TERMINAL_REQUIRED = ErrorDefinition(
     code="UI_TERMINAL_REQUIRED",
     area=ErrorArea.UI,
@@ -96,4 +91,42 @@ ERROR_UI_FAILED = ErrorDefinition(
     code="UI_FAILED",
     area=ErrorArea.UI,
     message="The Textual session ended with a fatal error",
+)
+
+ERROR_CONFIGURATION_VALUE_INVALID = ErrorDefinition(
+    code="CONFIGURATION_VALUE_INVALID",
+    area=ErrorArea.CONFIGURATION,
+    message="Missing, invalid or unknown environment setting",
+)
+ERROR_DOTENV_REQUIRED = ErrorDefinition(
+    code="DOTENV_REQUIRED",
+    area=ErrorArea.SETTINGS_STORAGE,
+    message="Select a dotenv document with --env-file or SETUP_SYSTEM_ENV_FILE",
+)
+ERROR_DOTENV_CONFLICT = ErrorDefinition(
+    code="DOTENV_CONFLICT",
+    area=ErrorArea.SETTINGS_STORAGE,
+    message="The dotenv document changed. Reload it before saving.",
+)
+ERROR_DOTENV_INVALID = ErrorDefinition(
+    code="DOTENV_INVALID",
+    area=ErrorArea.CONFIGURATION,
+    message="The dotenv document contains an invalid entry",
+)
+ERROR_DOTENV_IO = ErrorDefinition(
+    code="DOTENV_IO",
+    area=ErrorArea.SETTINGS_STORAGE,
+    message="Could not read or write the selected dotenv document",
+)
+
+ERROR_INSPECTION_UNAVAILABLE = ErrorDefinition(
+    code="INSPECTION_UNAVAILABLE",
+    area=ErrorArea.PROVIDER_RESOLUTION,
+    message="The extension does not expose executable inspection",
+)
+
+ERROR_ACTION_HANDLER_UNAVAILABLE = ErrorDefinition(
+    code="ACTION_HANDLER_UNAVAILABLE",
+    area=ErrorArea.PLUGIN_LOAD,
+    message="The extension does not expose a handler for this action stage",
 )

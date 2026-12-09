@@ -6,13 +6,13 @@ from collections.abc import Awaitable, Callable, Mapping
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from setup_system.sdk._permissions import Permission
-from setup_system.sdk._validation import Inputs, Values
+from setup_system.sdk._validation import Values
 from setup_system.sdk.configuration import PluginSettings
+from setup_system.sdk.enums.permission import Permission
 from setup_system.sdk.environment import PlatformFactory
 from setup_system.sdk.models import Action, Plan, Result, StepPlan
+from setup_system.sdk.models.inputs import Inputs
 from setup_system.sdk.plugins.context import PluginContext
-from setup_system.sdk.plugins.services import ActionServices
 from setup_system.sdk.system.provider import Provider
 
 if TYPE_CHECKING:
@@ -25,6 +25,10 @@ type ObserveAction = Callable[
 ]
 type ExecuteAction = Callable[[str, PluginSettings, Inputs, Plan, PluginContext], Awaitable[Result]]
 type ObserveStep = Callable[[StepPlan, PluginContext], Awaitable[Result]]
+type InspectPlugin = Callable[[PluginSettings, PluginContext | None], Awaitable[Result]]
+type ChoosePlugin = Callable[
+    [str, str, PluginSettings, PluginContext | None], Awaitable[list[str] | None]
+]
 
 
 class CapabilityHandler:
@@ -38,8 +42,8 @@ class ActionDefinition:
         self,
         metadata: Action,
         schema: type[Inputs],
-        planner: PlanAction,
-        observe: ObserveAction,
+        planner: PlanAction | None = None,
+        observe: ObserveAction | None = None,
         *,
         step_readback: ObserveStep | None = None,
         executor: ExecuteAction | None = None,
@@ -51,9 +55,6 @@ class ActionDefinition:
         self.step_readback = step_readback
         self.executor = executor
 
-    async def plan(self, settings: PluginSettings, inputs: Inputs, context: PluginContext) -> Plan:
-        return await self.planner(self.metadata.id, settings, inputs, context)
-
     def validate(self, values: Values) -> Inputs:
         return self.schema.model_validate(values)
 
@@ -64,7 +65,8 @@ class PluginDefinition:
         *,
         name: str,
         settings_model: type[PluginSettings],
-        services: ActionServices,
+        inspect: InspectPlugin | None = None,
+        choices: ChoosePlugin | None = None,
         actions: tuple[ActionDefinition, ...] = (),
         capabilities: Mapping[str, CapabilityHandler] | None = None,
         authorization: AuthorizationBackend | None = None,
@@ -74,7 +76,8 @@ class PluginDefinition:
         self.authorization = authorization
         self.platform = platform
         self.settings_model = settings_model
-        self.services = services
+        self.inspect = inspect
+        self.choices = choices
         registered = {handler.metadata.id: handler for handler in actions}
         if len(registered) != len(actions):
             raise ValueError(f"{name} defines an action more than once")

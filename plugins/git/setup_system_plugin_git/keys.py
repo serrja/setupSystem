@@ -8,7 +8,6 @@ import os
 import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
 
 import httpx
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat, load_ssh_public_key
@@ -16,7 +15,6 @@ from pydantic import TypeAdapter
 from setup_system_plugin_linux.files.user_storage import capture_receipt, inside_home
 from setup_system_plugin_linux.posix.commands import command
 
-from setup_system.diagnostics import Redactor, present_error
 from setup_system.sdk.paths import user_paths
 from setup_system.sdk.plugins import (
     Outcome,
@@ -27,6 +25,7 @@ from setup_system.sdk.plugins import (
     Result,
 )
 from setup_system.sdk.processes import ThreadIO
+from setup_system_plugin_git.configuration.settings import Settings
 from setup_system_plugin_git.enums import GitResource
 from setup_system_plugin_git.models.account_identity import AccountIdentity as AccountIdentity
 from setup_system_plugin_git.models.key_account import KeyAccount as KeyAccount
@@ -48,11 +47,11 @@ def public_material(key: bytes) -> tuple[str, str]:
 
 
 @contextmanager
-def account_api(io: ThreadIO, selection: KeyAccount) -> Iterator[httpx.Client]:
+def account_api(io: ThreadIO, settings: Settings, selection: KeyAccount) -> Iterator[httpx.Client]:
     # Pin credentials to the explicitly named account for the entire request sequence.
     rc, token = command(
         io,
-        "/usr/bin/gh",
+        str(settings.gh_executable),
         "auth",
         "token",
         "--hostname",
@@ -127,14 +126,14 @@ def local_key(selection: PublicKey) -> tuple[str, str]:
     return public_material(original.strip())
 
 
-def access(io: ThreadIO, selection: Probe) -> Plan:
+def access(io: ThreadIO, settings: Settings, selection: Probe) -> Plan:
     _, fingerprint = local_key(selection)
     env = {"PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": str(user_paths().home)}
     if "SSH_AUTH_SOCK" in os.environ:
         env["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
     result = io.command(
         [
-            "/usr/bin/ssh",
+            str(settings.ssh_executable),
             "-F",
             "/dev/null",
             "-T",
@@ -178,14 +177,14 @@ def access(io: ThreadIO, selection: Probe) -> Plan:
     )
 
 
-def plan_upload(io: ThreadIO, selection: Upload) -> Plan:
-    if not Path("/usr/bin/gh").is_file():
+def plan_upload(io: ThreadIO, settings: Settings, selection: Upload) -> Plan:
+    if not settings.gh_executable.is_file():
         return Plan(
             outcome=Outcome.BLOCKED,
             summary="Install the separate GitHub CLI plugin, sign into the selected account, "
             "then preview this SSH key action again.",
         )
-    with account_api(io, selection) as api:
+    with account_api(io, settings, selection) as api:
         inventory = keys(api)
     _, fingerprint = local_key(selection)
     existing = (
@@ -211,14 +210,14 @@ def plan_upload(io: ThreadIO, selection: Upload) -> Plan:
     )
 
 
-def plan_revoke(io: ThreadIO, selection: Revoke) -> Plan:
-    if not Path("/usr/bin/gh").is_file():
+def plan_revoke(io: ThreadIO, settings: Settings, selection: Revoke) -> Plan:
+    if not settings.gh_executable.is_file():
         return Plan(
             outcome=Outcome.BLOCKED,
             summary="Install the separate GitHub CLI plugin, sign into the selected account, "
             "then preview this SSH key action again.",
         )
-    with account_api(io, selection) as api:
+    with account_api(io, settings, selection) as api:
         inventory = keys(api)
     matching = (
         None
@@ -245,11 +244,11 @@ def plan_revoke(io: ThreadIO, selection: Revoke) -> Plan:
     )
 
 
-def upload(io: ThreadIO, selection: Upload, plan: Plan) -> Result:
+def upload(io: ThreadIO, settings: Settings, selection: Upload, plan: Plan) -> Result:
     (row,) = plan.resources
     if row.kind != GitResource.REMOTE_KEY or row.identity != identity(selection, row.after or ""):
         raise ValueError("Confirmed key does not match this account and fingerprint")
-    with account_api(io, selection) as api:
+    with account_api(io, settings, selection) as api:
         public, fingerprint = local_key(selection)
         if row.after != fingerprint:
             return Result(outcome=Outcome.BLOCKED, message="Selected public key changed")
@@ -284,7 +283,7 @@ def upload(io: ThreadIO, selection: Upload, plan: Plan) -> Result:
     )
 
 
-def revoke(io: ThreadIO, selection: Revoke, plan: Plan) -> Result:
+def revoke(io: ThreadIO, settings: Settings, selection: Revoke, plan: Plan) -> Result:
     (row,) = plan.resources
     if (
         row.kind != GitResource.REMOTE_KEY
@@ -292,7 +291,7 @@ def revoke(io: ThreadIO, selection: Revoke, plan: Plan) -> Result:
         or row.remote_id != str(selection.key_id)
     ):
         raise ValueError("Confirmed key does not match this account and fingerprint")
-    with account_api(io, selection) as api:
+    with account_api(io, settings, selection) as api:
         endpoint = f"user/keys/{selection.key_id}"
         record = RemoteKey.model_validate_json(request(api, "GET", endpoint, 200))
         if record.id != selection.key_id or row.before != public_material(record.key.encode())[1]:
@@ -306,11 +305,11 @@ def revoke(io: ThreadIO, selection: Revoke, plan: Plan) -> Result:
     )
 
 
-def verify_upload(io: ThreadIO, selection: Upload, plan: Plan) -> Result:
+def verify_upload(io: ThreadIO, settings: Settings, selection: Upload, plan: Plan) -> Result:
     (row,) = plan.resources
     if row.kind != GitResource.REMOTE_KEY or row.identity != identity(selection, row.after or ""):
         raise ValueError("Confirmed key does not match this account and fingerprint")
-    with account_api(io, selection) as api:
+    with account_api(io, settings, selection) as api:
         remote = keys(api)
     if remote is None:
         return Result(outcome=Outcome.PARTIAL, message="The account has no remote keys")
@@ -325,7 +324,7 @@ def verify_upload(io: ThreadIO, selection: Upload, plan: Plan) -> Result:
     return Result(outcome=Outcome.PARTIAL, message="Account key readback differs")
 
 
-def verify_revoke(io: ThreadIO, selection: Revoke, plan: Plan) -> Result:
+def verify_revoke(io: ThreadIO, settings: Settings, selection: Revoke, plan: Plan) -> Result:
     (row,) = plan.resources
     if (
         row.kind != GitResource.REMOTE_KEY
@@ -333,7 +332,7 @@ def verify_revoke(io: ThreadIO, selection: Revoke, plan: Plan) -> Result:
         or row.remote_id != str(selection.key_id)
     ):
         raise ValueError("Confirmed key does not match this account and fingerprint")
-    with account_api(io, selection) as api:
+    with account_api(io, settings, selection) as api:
         remote = keys(api)
     if remote is None or all(key.id != selection.key_id for key in remote):
         return Result.observed(
@@ -342,12 +341,14 @@ def verify_revoke(io: ThreadIO, selection: Revoke, plan: Plan) -> Result:
     return Result(outcome=Outcome.PARTIAL, message="Account key readback differs")
 
 
-def cleanup_plan(io: ThreadIO, selections: list[Revoke], hosts: set[str]) -> Plan:
+def cleanup_plan(
+    io: ThreadIO, settings: Settings, selections: list[Revoke], hosts: set[str]
+) -> Plan:
     resources = []
     for selection in selections:
         if selection.host not in hosts:
             raise ValueError("Review the enterprise host before removing its keys")
-        plan = plan_revoke(io, selection)
+        plan = plan_revoke(io, settings, selection)
         if plan.outcome == Outcome.BLOCKED:
             return plan
         if plan.outcome == Outcome.NO_CHANGES:
@@ -362,7 +363,12 @@ def cleanup_plan(io: ThreadIO, selections: list[Revoke], hosts: set[str]) -> Pla
 
 
 def cleanup(
-    io: ThreadIO, selections: list[Revoke], plan: Plan, *, readback: bool = False
+    io: ThreadIO,
+    settings: Settings,
+    selections: list[Revoke],
+    plan: Plan,
+    *,
+    readback: bool = False,
 ) -> Result:
     verified: list[Resource] = []
     for selection, row in zip(selections, plan.resources, strict=True):
@@ -371,13 +377,13 @@ def cleanup(
         item = plan.model_copy(update={"resources": [row]})
         try:
             if not readback:
-                result = revoke(io, selection, item)
+                result = revoke(io, settings, selection, item)
                 if result.outcome != Outcome.CHANGED:
                     raise ValueError("Remote key removal interrupted")
-            result = verify_revoke(io, selection, item)
+            result = verify_revoke(io, settings, selection, item)
         except (RuntimeError, ValueError, OSError, httpx.HTTPError) as error:
             return Result(
-                failure=present_error(error, Redactor()),
+                failure=io.describe_failure(error),
                 outcome=Outcome.PARTIAL,
                 message="Inspect the remaining key IDs",
                 resources=verified,

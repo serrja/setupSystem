@@ -6,7 +6,9 @@ from typing import Self
 
 from pydantic import Field, model_validator
 
-from setup_system.sdk.plugins import Inputs, Resource, ResourceEffect
+from setup_system.sdk.errors import SetupError
+from setup_system.sdk.plugins import Inputs, LifecycleAction, Resource, ResourceEffect
+from setup_system_plugin_debian.errors.apt_sources import ERROR_APT_ACTION_UNAPPROVED
 from setup_system_plugin_debian.models.debian_release import DebianRelease
 from setup_system_plugin_debian.models.idle_requirement import IdleRequirement
 from setup_system_plugin_debian.types.package_name import PackageName
@@ -16,7 +18,7 @@ class Packages(Inputs):
     names: tuple[PackageName, ...] = Field(max_length=64)
     retired_names: tuple[PackageName, ...] = Field(default=(), max_length=64)
     backports: tuple[PackageName, ...] = ()
-    vendor_source: bool = False
+    requires_chatgpt_source: bool = False
     release: DebianRelease | None = None
     requires_idle: IdleRequirement | None = None
     removal_guard: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]{0,47}\.py$")
@@ -36,6 +38,10 @@ class Packages(Inputs):
         ):
             raise ValueError("Package names and optional backports must be unique and reviewed")
         return self
+
+    def validate_action(self, action: str) -> None:
+        if self.requires_chatgpt_source and action != LifecycleAction.INSTALL:
+            raise SetupError(ERROR_APT_ACTION_UNAPPROVED)
 
     def accepts_removal(self, name: str) -> bool:
         return name in self.names or name in self.retired_names

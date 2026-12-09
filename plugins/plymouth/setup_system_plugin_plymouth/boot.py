@@ -12,14 +12,10 @@ import shutil
 import stat
 import subprocess
 import tempfile
-from importlib.resources import files as package_files
 from pathlib import Path
 
-from pydantic import TypeAdapter
-from setup_system_desktop_theme.palette import palette
 from setup_system_plugin_linux.files.system_files import write_system
 from setup_system_plugin_linux.files.system_publication import observe_file, publish_file
-from setup_system_plugin_linux.files.templates import render_asset
 from setup_system_plugin_linux.posix.system_paths import protected
 
 from setup_system.sdk.processes import ThreadIO
@@ -32,7 +28,7 @@ SYS = Path("/sys")
 ETC = Path("/etc")
 STATE = Path("/var/lib/setup-system/boot")
 THEMES = Path("/usr/share/plymouth/themes")
-THEME = "setup-system-mocha"
+THEME = "spinner"
 MIN_SPACE = 64 * 1024 * 1024
 CMDLINE = Path("/proc/cmdline")
 BOOT_TOOLS = (
@@ -179,13 +175,12 @@ def _identity(
 
 
 def prerequisites() -> tuple[str, ...]:
-    probes = TypeAdapter(dict[str, str]).validate_json(
-        (
-            Path(str(package_files("setup_system_plugin_plymouth").joinpath("resources")))
-            / "probes.json"
-        ).read_bytes()
-    )
-    return tuple(name for name, path in probes.items() if not Path(path).is_file())
+    probes = {
+        "plymouth": Path("/usr/share/initramfs-tools/hooks/plymouth"),
+        "plymouth-themes": THEMES / THEME / f"{THEME}.plymouth",
+        "console-setup": Path("/usr/bin/setupcon"),
+    }
+    return tuple(name for name, path in probes.items() if not path.is_file())
 
 
 def inspect_unlock(
@@ -215,14 +210,6 @@ def inspect_unlock(
         + dependency,
         identity=identity,
         packages=needed,
-    )
-
-
-def _theme(root: Path | None = None) -> bytes:
-    return render_asset(
-        Path(str(package_files("setup_system_plugin_plymouth").joinpath("resources")))
-        / "mocha.plymouth",
-        palette(root),
     )
 
 
@@ -291,13 +278,11 @@ def _check_password_unlock() -> None:
         raise ValueError("Only existing interactive crypttab password entries are supported")
 
 
-def _desired(root: Path | None) -> dict[Path, bytes]:
+def _desired() -> dict[Path, bytes]:
     config = ETC / "plymouth/plymouthd.conf"
-    theme = THEMES / THEME / (THEME + ".plymouth")
     splash = ETC / "default/grub.d/98-setup-system-splash.cfg"
     keymap = ETC / "initramfs-tools/conf.d/setup-system-keymap"
     return {
-        theme: _theme(root),
         splash: (
             b'case " $GRUB_CMDLINE_LINUX_DEFAULT " in *" splash "*) ;;\n'
             b'*) GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} splash" ;; esac\n'
@@ -318,13 +303,13 @@ def _verification_stamp(
     return ("setup-system-unlock-v1 " + _identity(io) + "\n").encode()
 
 
-def is_current(io: ThreadIO, root: Path | None) -> bool:
+def is_current(io: ThreadIO) -> bool:
     if prerequisites():
         return False
     kernel = _kernel()
     try:
         if any(
-            not path.is_file() or path.read_bytes() != data for path, data in _desired(root).items()
+            not path.is_file() or path.read_bytes() != data for path, data in _desired().items()
         ):
             return False
         if os.geteuid() != 0 and not all(
@@ -340,7 +325,7 @@ def is_current(io: ThreadIO, root: Path | None) -> bool:
     return True
 
 
-def apply_unlock(io: ThreadIO, expected: str | None, *, root: Path | None = None) -> bool:
+def apply_unlock(io: ThreadIO, expected: str | None) -> bool:
     if os.geteuid() != 0 or _identity(io) != expected:
         raise ValueError("Boot state changed or privileged revalidation failed")
     if prerequisites():
@@ -350,7 +335,7 @@ def apply_unlock(io: ThreadIO, expected: str | None, *, root: Path | None = None
     image = BOOT / ("initrd.img-" + kernel)
     grub = BOOT / "grub/grub.cfg"
     config = ETC / "plymouth/plymouthd.conf"
-    desired = _desired(root)
+    desired = _desired()
     stamp = _verification_path()
     if stamp.exists() and not re.fullmatch(
         rb"setup-system-unlock-v1 [a-f0-9]{64}\n", stamp.read_bytes()
@@ -361,7 +346,7 @@ def apply_unlock(io: ThreadIO, expected: str | None, *, root: Path | None = None
     for path, data in desired.items():
         if path != config and before[path] not in {None, hashlib.sha256(data).hexdigest()}:
             raise ValueError(f"Existing boot file requires manual review: {path}")
-    if is_current(io, root):
+    if is_current(io):
         return False
 
     _verify_listing(io, image, themed=False)
@@ -404,7 +389,7 @@ def apply_unlock(io: ThreadIO, expected: str | None, *, root: Path | None = None
                 copy_verified(
                     prepared, path, stat.S_IMODE(path.stat().st_mode), before=before[path]
                 )
-        if not is_current(io, root):
+        if not is_current(io):
             raise ValueError("Installed boot configuration did not pass readback")
         write_system(stamp, _verification_stamp(io), 0o644, parent_mode=0o755)
         return True

@@ -6,9 +6,11 @@ import hashlib
 import os
 import shlex
 import tempfile
+from functools import partial
 from pathlib import Path
 from typing import ClassVar
 
+import anyio
 from setup_system_plugin_linux.files.cleanup import file_removal, remove_file
 from setup_system_plugin_linux.files.file_publication import observe
 from setup_system_plugin_linux.files.managed_files import apply_files
@@ -22,7 +24,6 @@ from setup_system_plugin_linux.posix.atomic_rename import exchange, rename_new
 
 from setup_system.sdk.configuration import PluginSettings
 from setup_system.sdk.plugins import (
-    ActionServices,
     FileResourceKind,
     Inputs,
     Outcome,
@@ -32,7 +33,6 @@ from setup_system.sdk.plugins import (
     ResourceEffect,
     ResourceOwnership,
     Result,
-    run_sync,
 )
 from setup_system.sdk.processes import ProcessRequest
 from setup_system_toolchain.enums.tool_action import ToolAction as ToolAction
@@ -72,14 +72,22 @@ def contents(folder: Path) -> str:
     return digest.hexdigest()
 
 
-class Toolchain(ActionServices):
+class Toolchain:
+    def __init__(self, context: PluginContext | None) -> None:
+        self.context = context
+
     binaries: ClassVar[dict[str, str]]
 
     async def lock(self, stage: Path, settings: PluginSettings, context: PluginContext) -> bytes:
         raise NotImplementedError
 
     async def install_tools(
-        self, stage: Path, folder: Path, lock: bytes, context: PluginContext
+        self,
+        stage: Path,
+        folder: Path,
+        lock: bytes,
+        settings: PluginSettings,
+        context: PluginContext,
     ) -> None:
         raise NotImplementedError
 
@@ -164,7 +172,7 @@ class Toolchain(ActionServices):
     ) -> Plan:
         resolved = self._context(context)
         folder = destination(resolved)
-        installed = await run_sync(self.installed, folder)
+        installed = await anyio.to_thread.run_sync(self.installed, folder)
         available = installed is not None and all(
             os.access(folder / binary, os.X_OK) for binary in self.tool_binaries(settings).values()
         )
@@ -185,7 +193,7 @@ class Toolchain(ActionServices):
         resolved = self._context(context)
         with tempfile.TemporaryDirectory() as stage:
             lock = await self.lock(Path(stage), settings, resolved)
-        return await run_sync(self._plan, lock, settings, resolved)
+        return await anyio.to_thread.run_sync(self._plan, lock, settings, resolved)
 
     async def build_tools(
         self,
@@ -200,34 +208,38 @@ class Toolchain(ActionServices):
         with tempfile.TemporaryDirectory() as temporary:
             stage = Path(temporary)
             lock = await self.lock(stage, settings, context)
-            if await run_sync(self._plan, lock, settings, context) != plan:
+            if await anyio.to_thread.run_sync(self._plan, lock, settings, context) != plan:
                 raise ValueError("The resolved tools or command paths changed")
             if digest_row.before != digest_row.after:
                 with private_directory(folder.parent):
                     pass
                 with tempfile.TemporaryDirectory(prefix=".tools-", dir=folder.parent) as staged:
                     candidate = Path(staged) / "environment"
-                    await self.install_tools(stage, candidate, lock, context)
+                    await self.install_tools(stage, candidate, lock, settings, context)
                     if not all(
                         os.access(candidate / binary, os.X_OK)
                         for binary in self.tool_binaries(settings).values()
                     ):
                         raise ValueError("Expected executable tools are missing")
-                    tree = await run_sync(contents, candidate)
+                    tree = await anyio.to_thread.run_sync(contents, candidate)
                     (candidate / ".setup-system-tools").write_text(
                         f"{digest_row.after}\n{tree}\n", encoding="ascii"
                     )
-                    await run_sync(self._publish, candidate, folder, digest_row.before)
+                    await anyio.to_thread.run_sync(
+                        self._publish, candidate, folder, digest_row.before
+                    )
             desired = self.wrappers(context, settings)
-            await run_sync(
-                apply_files,
-                desired,
-                expected={
-                    Path(row.identity): row.before
-                    for row in plan.resources
-                    if row.kind == FileResourceKind.FILE
-                },
-                modes=dict.fromkeys(desired, 0o755),
+            await anyio.to_thread.run_sync(
+                partial(
+                    apply_files,
+                    desired,
+                    expected={
+                        Path(row.identity): row.before
+                        for row in plan.resources
+                        if row.kind == FileResourceKind.FILE
+                    },
+                    modes=dict.fromkeys(desired, 0o755),
+                )
             )
         return Result(
             outcome=Outcome.CHANGED, message="Python tools published", resources=plan.resources
@@ -286,7 +298,7 @@ class Toolchain(ActionServices):
         inputs: Inputs,
         context: PluginContext | None = None,
     ) -> Plan:
-        return await run_sync(self.removal, settings, self._context(context))
+        return await anyio.to_thread.run_sync(self.removal, settings, self._context(context))
 
     async def execute_removal(
         self,
@@ -316,7 +328,7 @@ class Toolchain(ActionServices):
                     remove_recorded(path, records)
                     path.rmdir()
 
-        await run_sync(remove)
+        await anyio.to_thread.run_sync(remove)
         return await self.observe_removal(plan, settings, inputs, context)
 
     async def observe_removal(
@@ -326,7 +338,9 @@ class Toolchain(ActionServices):
         inputs: Inputs,
         context: PluginContext | None = None,
     ) -> Result:
-        good = await run_sync(lambda: all(not os.path.lexists(r.identity) for r in plan.resources))
+        good = await anyio.to_thread.run_sync(
+            lambda: all(not os.path.lexists(r.identity) for r in plan.resources)
+        )
         return Result.observed(
             outcome=Outcome.COMPLETE if good else Outcome.PARTIAL,
             message="Tool removal verified" if good else "A reviewed target still exists",
@@ -342,11 +356,11 @@ class Toolchain(ActionServices):
     ) -> Result:
         resolved = self._context(context)
         folder = destination(resolved)
-        current = await run_sync(self.installed, folder)
+        current = await anyio.to_thread.run_sync(self.installed, folder)
         verified = (
             current is not None and current[0] == plan.resource(FileResourceKind.DIRECTORY).after
         )
-        verified = verified and await run_sync(
+        verified = verified and await anyio.to_thread.run_sync(
             lambda: all(
                 (state := observe(Path(row.identity))) is not None
                 and (state.sha256, state.mode) == (row.after, row.permissions)

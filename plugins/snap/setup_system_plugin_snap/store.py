@@ -8,7 +8,7 @@ import httpx
 import yaml
 from pydantic import TypeAdapter
 
-from setup_system_plugin_snap.configuration.catalog_defaults import STORE
+from setup_system_plugin_snap.configuration.settings import Settings
 from setup_system_plugin_snap.enums.snap_kind import SnapKind as SnapKind
 from setup_system_plugin_snap.models.channel import Channel as Channel
 from setup_system_plugin_snap.models.document import Document as Document
@@ -30,14 +30,16 @@ async def response_bytes(
     *,
     headers: dict[str, str] | None = None,
     limit: int = 8 * 1024 * 1024,
+    timeout: float = 15,
+    chunk_size: int = 65536,
 ) -> bytes:
     async with (
-        asyncio.timeout(15),
+        asyncio.timeout(timeout),
         client.stream("GET", endpoint, params=params, headers=headers) as response,
     ):
         response.raise_for_status()
         data = bytearray()
-        async for chunk in response.aiter_bytes(65536):
+        async for chunk in response.aiter_bytes(chunk_size):
             if len(data) + len(chunk) > limit:
                 raise ValueError("The response exceeded the inspection limit")
             data.extend(chunk)
@@ -45,14 +47,21 @@ async def response_bytes(
 
 
 async def latest(
-    client: httpx.AsyncClient, name: SnapName, arch: str, identity: CatalogIdentity | None
+    client: httpx.AsyncClient,
+    settings: Settings,
+    name: SnapName,
+    arch: str,
+    identity: CatalogIdentity | None,
 ) -> tuple[Revision, StoreSpec]:
     TypeAdapter(SnapName).validate_python(name)
     data = await response_bytes(
         client,
-        STORE + name,
+        str(settings.store_url) + name,
         {"fields": "snap-id,name,publisher,version,revision,confinement,download,snap-yaml"},
         headers={"Snap-Device-Series": "16", "Snap-Device-Architecture": arch},
+        limit=settings.store_max_bytes,
+        timeout=settings.store_timeout,
+        chunk_size=settings.store_chunk_bytes,
     )
     document = Document.model_validate_json(data)
     publisher = document.snap.publisher

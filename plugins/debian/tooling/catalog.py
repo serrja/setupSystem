@@ -14,7 +14,7 @@ from typing import Annotated
 import typer
 from packaging.utils import parse_wheel_filename
 
-from plugins.debian.tooling.uv_release import UvRelease
+from plugins.debian.tooling.uv_release import download, linux_release, unpack
 
 ARCHITECTURES = {"amd64": "x86_64", "arm64": "aarch64"}
 
@@ -72,11 +72,11 @@ def write_requirements(folder: Path, output: Path) -> None:
 
 
 async def install_uv(output: Path, arch: str) -> None:
-    release = UvRelease.linux(ARCHITECTURES[arch])
+    release = linux_release(ARCHITECTURES[arch])
     target = output / "uv" / arch
     target.mkdir(parents=True)
-    artifact = await release.download()
-    binary = release.unpack(artifact, target)
+    artifact = await download(release)
+    binary = unpack(release, artifact, target)
     (target / "uv.sha256").write_text(f"{digest(binary)}  uv\n", encoding="ascii")
 
 

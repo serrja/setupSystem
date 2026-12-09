@@ -12,6 +12,7 @@ import time
 from contextlib import suppress
 
 from setup_system.configuration.process_settings import ProcessSettings
+from setup_system.infrastructure.owned_task import run_owned
 from setup_system.sdk.errors import SetupError
 from setup_system.sdk.errors.process import ERROR_PROCESS_STATUS_UNAVAILABLE
 from setup_system.sdk.processes import (
@@ -57,24 +58,7 @@ class AsyncProcessRunner:
     async def run(
         self, request: ProcessRequest, *, on_output: OutputCallback | None = None
     ) -> ProcessResult:
-        # A caller can cancel repeatedly. Only this owner task receives one cancel;
-        # subsequent requests cannot interrupt its cleanup or lose the spawn handle.
-        owner = asyncio.create_task(self._with_timeout(request, on_output))
-        try:
-            return await asyncio.shield(owner)
-        except asyncio.CancelledError:
-            owner.cancel()
-            while not owner.done():
-                try:
-                    await asyncio.shield(owner)
-                except asyncio.CancelledError:
-                    continue
-                except Exception:
-                    break
-            if not owner.cancelled():
-                # Retrieve any cleanup exception rather than leaving an unobserved task.
-                owner.exception()
-            raise
+        return await run_owned(self._with_timeout(request, on_output), cancel_operation=True)
 
     async def _with_timeout(
         self, request: ProcessRequest, on_output: OutputCallback | None

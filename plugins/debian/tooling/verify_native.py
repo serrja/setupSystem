@@ -30,10 +30,10 @@ def verify(archive: Path) -> None:
         if not re.fullmatch(r"[a-f0-9]{40}", source):
             raise ValueError("Invalid package source identity")
         policy = tomllib.loads((runtime / "executors.toml").read_text())
-        if not policy.get("handlers") or not (runtime / "libexec/execute").is_file():
+        if not policy.get("handlers"):
             raise ValueError("Missing protected system action policy")
-        if any((runtime / "plugins").rglob("manifest.json")):
-            raise ValueError("A legacy plugin manifest was packaged")
+        if any((runtime / name).exists() for name in ("plugins", "libexec", "ansible.cfg")):
+            raise ValueError("A legacy plugin payload was packaged")
         for arch in ("amd64", "arm64"):
             uv = assets / "uv" / arch / "uv"
             if (uv.parent / "uv.sha256").read_text() != f"{sha(uv)}  uv\n":

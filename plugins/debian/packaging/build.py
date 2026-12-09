@@ -6,12 +6,11 @@ import gzip
 import hashlib
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 from configparser import ConfigParser
 from email.parser import Parser
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Annotated
 from zipfile import ZipFile
 
@@ -19,7 +18,6 @@ import typer
 from packaging.utils import parse_wheel_filename
 
 PACKAGE = Path(__file__).resolve().parent
-RESOURCES = PACKAGE.parent / "setup_system_plugin_debian/resources"
 RUNTIME = Path("usr/lib/setup-system")
 
 
@@ -55,16 +53,6 @@ def stage_plugins(runtime: Path, wheels: Path) -> set[str]:
                 module = factory.split(".", 1)[0].split(":", 1)[0]
                 if not re.fullmatch(r"[a-z][a-z0-9_]*", module):
                     raise ValueError(f"Invalid entry-point module for {key}")
-                for item in archive.infolist():
-                    name = PurePosixPath(item.filename)
-                    if name.parts[:2] != (module, "resources") or item.is_dir():
-                        continue
-                    if ".." in name.parts or stat.S_ISLNK(item.external_attr >> 16):
-                        raise ValueError("A package resource has an unsafe wheel member")
-                    target = runtime / "plugins" / key / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with archive.open(item) as source, target.open("xb") as stream:
-                        shutil.copyfileobj(source, stream)
     return installed
 
 
@@ -88,7 +76,6 @@ def stage(
         rows = environment.read_text().splitlines()
         if not rows or {line.partition(" --hash=sha256:")[2] for line in rows} != expected:
             raise ValueError("The offline requirements and wheel inventory differ")
-    shutil.copytree(RESOURCES, runtime, dirs_exist_ok=True)
     shutil.copyfile(PACKAGE / "executors.toml", runtime / "executors.toml")
     installed = stage_plugins(runtime, wheels)
     if not {"linux", "debian"} <= installed:
@@ -109,6 +96,7 @@ def stage(
         ("LICENSE.md", "copyright"),
         ("THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md"),
         ("README.md", "README.md"),
+        (".env.example", "configuration.env.example"),
     ):
         shutil.copyfile(root / src, docs / dest)
     shutil.copytree(root / "docs", docs / "docs")
@@ -136,8 +124,7 @@ def stage(
         elif path.is_file() and path.parent != control:
             mode = (
                 0o755
-                if path.is_relative_to(runtime / "libexec")
-                or path == base / "usr/bin/setup-system"
+                if path == base / "usr/bin/setup-system"
                 or (path.name == "uv" and path.parent.parent == runtime / "runtime/uv")
                 else 0o644
             )

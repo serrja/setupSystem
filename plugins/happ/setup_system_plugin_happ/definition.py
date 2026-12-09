@@ -22,7 +22,6 @@ from setup_system_plugin_happ.models import (
     ForgetSubscription,
     Route,
     Subscription,
-    SubscriptionID,
 )
 
 
@@ -32,7 +31,7 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
     return PluginDefinition(
         name="Happ",
         settings_model=Settings,
-        services=services,
+        choices=services.choices,
         actions=(
             ActionDefinition(
                 Action(
@@ -42,8 +41,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     step_key="check",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -62,42 +59,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
             ),
             ActionDefinition(
                 Action(
-                    id=PluginAction.IMPORT,
-                    label="Import in Happ",
-                    mode=ActionMode.MANUAL,
-                    step_key="import",
-                    page="accounts",
-                ),
-                SubscriptionID,
-                services.plan_manual,
-                services.verify,
-            ),
-            ActionDefinition(
-                Action(
-                    id=PluginAction.UPDATE_SUBSCRIPTION,
-                    label="Refresh in Happ",
-                    mode=ActionMode.MANUAL,
-                    step_key="update-subscription",
-                    page="accounts",
-                ),
-                SubscriptionID,
-                services.plan_manual,
-                services.verify,
-            ),
-            ActionDefinition(
-                Action(
-                    id=PluginAction.REMOVE_SUBSCRIPTION,
-                    label="Remove in Happ",
-                    mode=ActionMode.MANUAL,
-                    step_key="remove-subscription",
-                    page="accounts",
-                ),
-                SubscriptionID,
-                services.plan_manual,
-                services.verify,
-            ),
-            ActionDefinition(
-                Action(
                     id=PluginAction.EXPORT_ROUTE,
                     label="Add or move a route rule",
                     mode=ActionMode.MUTATION,
@@ -112,17 +73,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
             ),
             ActionDefinition(
                 Action(
-                    id=PluginAction.RECONNECT,
-                    label="Reconnect in Happ",
-                    mode=ActionMode.MANUAL,
-                    step_key="reconnect",
-                ),
-                SubscriptionID,
-                services.plan_manual,
-                services.verify,
-            ),
-            ActionDefinition(
-                Action(
                     id=LifecycleAction.INSTALL,
                     label="Install",
                     mode=ActionMode.MUTATION,
@@ -133,8 +83,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -148,8 +96,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -164,8 +110,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 PackageSelection,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -179,8 +123,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -194,8 +136,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(

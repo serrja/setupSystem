@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import stat
-from importlib.resources import files as package_files
+from functools import partial
 from pathlib import Path
 
+import anyio
 from pydantic import TypeAdapter
-from setup_system_debian_platform.native import current_target, run_native_play
+from setup_system_debian_platform.native import (
+    NativeOperation,
+    current_target,
+    run_native_operation,
+)
 from setup_system_debian_platform.packages import PackageResource
 from setup_system_plugin_linux.posix.system_paths import protected
 
 from setup_system.sdk.access import NativeAction, Permission
 from setup_system.sdk.configuration import PluginSettings
 from setup_system.sdk.plugins import (
-    ActionServices,
     CancellationPolicy,
     FileResourceKind,
     Inputs,
@@ -29,8 +33,8 @@ from setup_system.sdk.plugins import (
     StepPlan,
     StepReview,
     Values,
-    run_sync,
 )
+from setup_system.sdk.plugins.context import require_context
 from setup_system.sdk.processes import ThreadIO
 from setup_system.sdk.system import CapabilityRequest
 from setup_system_plugin_plymouth.enums import ResourceKind
@@ -38,8 +42,6 @@ from setup_system_plugin_plymouth.models import Confirmation
 
 from . import boot
 from .boot_files import backup_files, digest
-
-FOLDER = Path(str(package_files("setup_system_plugin_plymouth").joinpath("resources")))
 
 
 async def platform_facts(context: PluginContext | None, detail: str = "target") -> Values:
@@ -75,7 +77,7 @@ def prepare(
             summary="Install console keyboard tools on the Regional settings page first.",
             outcome=Outcome.BLOCKED,
         )
-    ready = boot.is_current(io, None)
+    ready = boot.is_current(io)
     if action == LifecycleAction.CHECK:
         return Plan(
             summary="Boot files inspected. Confirm password and fallback after a test boot.",
@@ -88,7 +90,7 @@ def prepare(
         )
     if packages and packages.outcome not in (Outcome.NO_CHANGES, Outcome.READY):
         return packages
-    files = boot._desired(None)
+    files = boot._desired()
     current = boot.BOOT / ("initrd.img-" + boot._kernel())
     images = (
         sorted(boot.BOOT.glob("initrd.img-*"))
@@ -134,15 +136,23 @@ def prepare(
     )
 
 
-class PluginActions(ActionServices):
+class PluginActions:
+    def __init__(self, context: PluginContext | None) -> None:
+        self.context = context
+
     package_capability = "system.packages"
 
     async def inspect(
         self, settings: PluginSettings, context: PluginContext | None = None
     ) -> Result:
         facts = await platform_facts(context, "observations")
-        plan = await run_sync(
-            prepare, self.io, LifecycleAction.CHECK, supported=facts.get("supported") is True
+        plan = await anyio.to_thread.run_sync(
+            partial(
+                prepare,
+                require_context(self.context).io,
+                LifecycleAction.CHECK,
+                supported=facts.get("supported") is True,
+            )
         )
         observations = TypeAdapter(list[str]).validate_python(facts.get("observations", []))
         return Result(outcome=plan.outcome, message="\n".join((plan.summary, *observations)))
@@ -158,7 +168,9 @@ class PluginActions(ActionServices):
             raise ValueError("Plymouth requires a selected platform provider")
         supported = (await platform_facts(context)).get("supported") is True
         if not supported or action_id == LifecycleAction.CHECK:
-            return await run_sync(prepare, self.io, action_id, supported=supported)
+            return await anyio.to_thread.run_sync(
+                partial(prepare, require_context(self.context).io, action_id, supported=supported)
+            )
         request = CapabilityRequest(
             capability=self.package_capability,
             step_key="packages",
@@ -171,7 +183,9 @@ class PluginActions(ActionServices):
         packages = None
         if action_id in {LifecycleAction.INSTALL, LifecycleAction.UPDATE}:
             packages = Plan.model_validate((await context.inspect_provider(request))["proposal"])
-        config = await run_sync(prepare, self.io, action_id, packages, supported)
+        config = await anyio.to_thread.run_sync(
+            prepare, require_context(self.context).io, action_id, packages, supported
+        )
         if config.outcome not in {Outcome.READY, Outcome.NO_CHANGES}:
             return config
         steps = []
@@ -219,7 +233,9 @@ class PluginActions(ActionServices):
         context: PluginContext | None = None,
     ) -> Result:
         if not context or not plan.steps:
-            return await run_sync(observe_boot, self.io, plan)
+            return await anyio.to_thread.run_sync(
+                observe_boot, require_context(self.context).io, plan
+            )
         observed = []
         for step in plan.steps:
             if step.capability:
@@ -237,7 +253,9 @@ class PluginActions(ActionServices):
             elif step.step_key == "backup":
                 continue
             else:
-                result = await run_sync(observe_boot, self.io, step.proposal())
+                result = await anyio.to_thread.run_sync(
+                    observe_boot, require_context(self.context).io, step.proposal()
+                )
             if result.outcome not in {
                 Outcome.COMPLETE,
                 Outcome.CHANGED,
@@ -255,7 +273,7 @@ class PluginActions(ActionServices):
 
 def observe_boot(io: ThreadIO, plan: Plan) -> Result:
     facts = boot.inspect_unlock(io)
-    if facts.blockers or not facts.identity or not boot.is_current(io, None):
+    if facts.blockers or not facts.identity or not boot.is_current(io):
         return Result(outcome=Outcome.PARTIAL, message="Boot file readback is incomplete.")
     rows = []
     for row in plan.resources:
@@ -301,7 +319,7 @@ def apply_native_step(io: ThreadIO, request: NativeAction, step: StepPlan) -> No
             "operation": request.operation_id,
         }
     )
-    run_native_play(io, "plymouth", "configure.yml", confirmation.model_dump(mode="json"), "sudo")
+    run_native_operation(io, NativeOperation.PLYMOUTH, confirmation.model_dump(mode="json"))
 
 
 def apply_boot(io: ThreadIO, change: Confirmation) -> None:
@@ -326,7 +344,7 @@ def apply_boot(io: ThreadIO, change: Confirmation) -> None:
         paths = (
             *sorted(boot.BOOT.glob("initrd.img-*")),
             boot.BOOT / "grub/grub.cfg",
-            *boot._desired(None),
+            *boot._desired(),
             boot._verification_path(),
         )
         for path in paths:

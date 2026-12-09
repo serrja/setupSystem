@@ -3,18 +3,25 @@
 from __future__ import annotations
 
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
 from typing import Literal, Unpack, overload
 
 import anyio
 
-from setup_system.sdk.configuration import defaults
+from setup_system.configuration.process_settings import ProcessSettings
+from setup_system.diagnostics import Redactor, present_error, secret_values
+from setup_system.infrastructure.release_metadata import release_info
 from setup_system.sdk.enums.cancellation_policy import CancellationPolicy
 from setup_system.sdk.environment import EnvironmentService
+from setup_system.sdk.environment.native_files import NativeFiles
+from setup_system.sdk.errors import SetupError
+from setup_system.sdk.errors.catalog import ERROR_PLATFORM_CONTEXT_UNAVAILABLE
 from setup_system.sdk.errors.process import ProcessTimeoutError
 from setup_system.sdk.models.download_policy import DownloadPolicy
+from setup_system.sdk.models.error_report import ErrorReport
+from setup_system.sdk.models.release_info import ReleaseInfo
 from setup_system.sdk.processes import (
     NativeProcess,
     ProcessChannel,
@@ -31,18 +38,36 @@ class ThreadBridge:
         self,
         runner: ProcessRunner,
         environment: EnvironmentService | None,
+        settings: ProcessSettings,
         *,
-        timeout: float = defaults.PLUGIN_TIMEOUT_SECONDS,
-        terminal: bool = False,
+        timeout: float | None = None,
         downloads: DownloadPort | None = None,
         native: NativeProcess | None = None,
+        native_files: NativeFiles | None = None,
     ) -> None:
         self.runner = runner
         self.environment = environment
-        self.timeout = timeout
-        self.terminal = terminal
+        self.settings = settings
+        self.timeout = settings.command_timeout if timeout is None else timeout
         self.downloads = downloads
         self.native = native
+        self._native_files = native_files
+
+    @property
+    def native_files(self) -> NativeFiles:
+        if self._native_files is None:
+            raise SetupError(ERROR_PLATFORM_CONTEXT_UNAVAILABLE)
+        return self._native_files
+
+    async def work[**P, T](self, fn: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
+        return await anyio.to_thread.run_sync(partial(fn, *args, **kwargs))
+
+    def describe_failure(self, error: Exception) -> ErrorReport:
+        environment = self.environment.for_process() if self.environment is not None else {}
+        return present_error(error, Redactor(secret_values(environment)))
+
+    def release_info(self, metadata: bytes, repository: str) -> ReleaseInfo:
+        return release_info(metadata, repository)
 
     @overload
     def command(
@@ -113,7 +138,7 @@ class ThreadBridge:
         budget = (
             max_output_bytes
             if max_output_bytes is not None
-            else defaults.PROCESS_DISCARD_STDOUT_BUDGET
+            else self.settings.discard_stdout_budget
         )
         deadline = (
             None
@@ -161,9 +186,3 @@ class ThreadBridge:
         if self.downloads is None:
             raise ValueError("This operation has no download service")
         return anyio.from_thread.run(self.downloads.read, url, policy)
-
-    @property
-    def terminal_timeout(self) -> float:
-        if not self.terminal:
-            raise ValueError("Native terminal access requires a confirmed action")
-        return defaults.PROCESS_TERMINAL_TIMEOUT

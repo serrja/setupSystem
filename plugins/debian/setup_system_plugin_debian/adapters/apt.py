@@ -14,12 +14,9 @@ from pathlib import Path
 import anyio
 import typer
 from pydantic import TypeAdapter
+from setup_system_debian_platform.native import NativeOperation
 from setup_system_debian_platform.packages import PackageResource, ServiceAction
-from setup_system_plugin_linux.authorization import NativeProcess
-from setup_system_plugin_linux.posix.system_paths import protected
 
-from setup_system.bootstrap import run_native
-from setup_system.infrastructure.http import download_session
 from setup_system.sdk.plugins import (
     CancellationPolicy,
     LifecycleAction,
@@ -33,28 +30,27 @@ from setup_system.sdk.plugins import (
 from setup_system.sdk.processes import ThreadIO
 from setup_system.sdk.system import (
     DownloadPolicy,
-    GithubRelease,
     PackageSelection,
 )
+from setup_system.standalone import download_session, load_settings, report_failure, run_native
+from setup_system_plugin_debian.adapters.apt_sources import stage_sources
 from setup_system_plugin_debian.adapters.layout import (
     INSTALLED,
     NATIVE_PYTHON,
     resource_root,
     verify_installation,
 )
-from setup_system_plugin_debian.adapters.native import run_native_play
+from setup_system_plugin_debian.adapters.native import run_native_operation
 from setup_system_plugin_debian.adapters.platform import architecture, current_target
 from setup_system_plugin_debian.adapters.service_policy import defer_services
-from setup_system_plugin_debian.configuration.defaults import GITHUB_RELEASE_HOSTS
 from setup_system_plugin_debian.configuration.package_catalog import PACKAGE_CATALOG
+from setup_system_plugin_debian.configuration.settings import Settings
 from setup_system_plugin_debian.models.approval import Approval as Approval
 from setup_system_plugin_debian.models.authorization import Authorization as Authorization
 from setup_system_plugin_debian.models.package_policy import Packages
 from setup_system_plugin_debian.types.package_name import PackageName
 
-SOURCE = "config/base/debian.sources"
 DPKG_INVENTORY_LIMIT = 8 * 1024 * 1024
-APT_METADATA_BATCH = 32
 
 
 SERVICE_TRANSITIONS = {
@@ -64,31 +60,38 @@ SERVICE_TRANSITIONS = {
 REMOVALS = frozenset({LifecycleAction.UNINSTALL})
 
 
-def apt_environment(root: Path) -> dict[str, str]:
+def apt_environment(configuration: Path | None = None) -> dict[str, str]:
     return {
         "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
         "LC_ALL": "C",
         "HOME": "/",
-        "APT_CONFIG": str(root / "config/base/apt.conf"),
+        "APT_CONFIG": "/dev/null" if configuration is None else str(configuration),
         "DEBIAN_FRONTEND": "noninteractive",
         "SYSTEMD_OFFLINE": "1",
     }
 
 
 def query(
-    io: ThreadIO, argv: list[str], root: Path, timeout: int = 30, *, stage: Path | None = None
+    io: ThreadIO,
+    argv: list[str],
+    root: Path,
+    timeout: float | None = None,
+    *,
+    stage: Path | None = None,
 ) -> str:
-    result = io.command(
-        argv,
-        env=apt_environment(root) | ({"TMPDIR": str(stage)} if stage else {}),
-        cwd="/",
-        stdin=subprocess.DEVNULL,
-        check=False,
-        max_output_bytes=2_000_000,
-        timeout=timeout,
-    )
-    result.check_returncode()
-    return result.stdout
+    with tempfile.TemporaryDirectory(prefix="setup-system-apt-config-") as directory:
+        configuration = _apt_config(Path(directory))
+        result = io.command(
+            argv,
+            env=apt_environment(configuration) | ({"TMPDIR": str(stage)} if stage else {}),
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+            check=False,
+            max_output_bytes=2_000_000,
+            timeout=timeout,
+        )
+        result.check_returncode()
+        return result.stdout
 
 
 def installed(io: ThreadIO, package: str) -> str | None:
@@ -172,14 +175,14 @@ def installed_versions(io: ThreadIO, packages: Iterable[str]) -> dict[str, str |
 
 
 def package_digests(
-    io: ThreadIO, root: Path, opts: list[str], versions: Mapping[str, str]
+    io: ThreadIO, root: Path, opts: list[str], versions: Mapping[str, str], batch_size: int
 ) -> dict[str, str]:
     """Resolve exact signed-index digests with bounded APT metadata batches."""
     digests: dict[str, set[str]] = {name: set() for name in versions}
     native_arch = architecture(os.uname().machine)
     names = sorted(versions)
-    for offset in range(0, len(names), APT_METADATA_BATCH):
-        batch = names[offset : offset + APT_METADATA_BATCH]
+    for offset in range(0, len(names), batch_size):
+        batch = names[offset : offset + batch_size]
         metadata = query(
             io,
             [
@@ -217,22 +220,48 @@ def package_digests(
     return {name: next(iter(values)) for name, values in digests.items()}
 
 
-def options(root: Path, stage: Path, folder: Path, packages: Packages) -> list[str]:
-    return [
-        "-o",
-        f"Dir::Etc::sourcelist={root / SOURCE}",
-        "-o",
-        "Dir::Etc::sourceparts=" + (str(folder / "sources") if packages.vendor_source else "-"),
-        "-o",
-        "Dir::Etc::preferences="
-        + (str(folder / "preferences") if packages.vendor_source else "/dev/null"),
-        "-o",
-        f"Dir::State::lists={stage / 'lists'}",
-        "-o",
-        f"Dir::Cache::archives={stage / 'archives'}",
-        "-o",
-        "Dpkg::Options::=--force-confold",
-    ]
+APT_ISOLATION = (
+    "Dir::Etc::main=/dev/null",
+    "Dir::Etc::parts=-",
+    "Dir::Etc::preferences=/dev/null",
+    "Dir::Etc::preferencesparts=-",
+    "Dir::Cache::pkgcache=",
+    "Dir::Cache::srcpkgcache=",
+    "APT::Install-Recommends=false",
+    "APT::Get::AllowUnauthenticated=false",
+    "Acquire::AllowInsecureRepositories=false",
+    "Acquire::AllowDowngradeToInsecureRepositories=false",
+    "Acquire::Check-Valid-Until=true",
+    "APT::Update::Error-Mode=any",
+)
+
+
+def _apt_config(directory: Path) -> Path:
+    configuration = directory / "apt.conf"
+    directives = []
+    for option in APT_ISOLATION:
+        name, _, value = option.partition("=")
+        directives.append(f'{name} "{value}";')
+    configuration.write_text("\n".join(directives) + "\n", encoding="ascii")
+    return configuration
+
+
+def _apt_options(entries: tuple[str, ...]) -> list[str]:
+    return [word for entry in entries for word in ("-o", entry)]
+
+
+def options(stage: Path) -> list[str]:
+    return _apt_options(
+        (
+            *APT_ISOLATION,
+            "Dir::Etc::sourcelist=/dev/null",
+            f"Dir::Etc::sourceparts={stage / 'sources'}",
+            f"Dir::Etc::preferences={stage / 'preferences'}",
+            f"Dir::State::lists={stage / 'lists'}",
+            f"Dir::Cache::archives={stage / 'archives'}",
+            "Dpkg::Options::=--force-confold",
+        )
+    )
 
 
 def closure(output: str) -> dict[str, tuple[str | None, str]]:
@@ -265,7 +294,9 @@ def closure(output: str) -> dict[str, tuple[str | None, str]]:
     return installs
 
 
-def archive(io: ThreadIO, stage: Path, packages: Packages) -> tuple[Path, str] | None:
+def archive(
+    io: ThreadIO, settings: Settings, stage: Path, packages: Packages
+) -> tuple[Path, str] | None:
     release = packages.release
     if release is None:
         return None
@@ -277,13 +308,13 @@ def archive(io: ThreadIO, stage: Path, packages: Packages) -> tuple[Path, str] |
     metadata = io.download(
         f"https://api.github.com/repos/{release.github}/releases/latest",
         DownloadPolicy(
-            allowed_hosts=frozenset({"api.github.com"}),
-            max_bytes=1024 * 1024,
-            timeout=20,
+            allowed_hosts=settings.release_hosts,
+            max_bytes=settings.release_metadata_max_bytes,
+            timeout=settings.release_download_timeout,
             follow_redirects=False,
         ),
     )
-    latest = GithubRelease.model_validate_json(metadata)
+    latest = io.release_info(metadata, release.github)
     tag = re.fullmatch(r"v?([0-9]+(?:\.[0-9]+){1,5})", latest.tag_name)
     if (
         latest.draft
@@ -297,10 +328,14 @@ def archive(io: ThreadIO, stage: Path, packages: Packages) -> tuple[Path, str] |
     filename = release.asset[arch].replace("{version}", version)
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+-]{1,180}\.deb", filename):
         raise ValueError("Invalid official Debian package name")
-    url, expected = latest.asset(release.github, filename)
+    url, expected = latest.asset(filename)
     content = io.download(
         url,
-        DownloadPolicy(allowed_hosts=GITHUB_RELEASE_HOSTS, max_bytes=350 * 1024 * 1024, timeout=30),
+        DownloadPolicy(
+            allowed_hosts=settings.release_hosts,
+            max_bytes=settings.release_archive_max_bytes,
+            timeout=settings.release_download_timeout,
+        ),
     )
     checksum = hashlib.sha256(content).hexdigest()
     if checksum != expected:
@@ -337,7 +372,7 @@ def unit_info(io: ThreadIO, service: str) -> dict[str, str]:
     for path in paths:
         if path.is_symlink():
             raise ValueError("A system unit link or administrator mask requires review")
-        protected(path, directory=False)
+        io.native_files.protected(path, directory=False)
     state = io.command(
         [
             "/usr/bin/systemctl",
@@ -383,24 +418,22 @@ def require_idle(io: ThreadIO, packages: Packages) -> None:
             raise ValueError("Close the active application before updating")
 
 
-def keyring(path: Path) -> None:
-    try:
-        protected(path, directory=False)
-        if not path.is_file() or not path.stat().st_size:
-            raise ValueError("Missing or empty keyring")
-    except (OSError, ValueError) as exc:
-        raise ValueError("The Debian archive keyring must be a protected regular file") from exc
-
-
-def resolve(io: ThreadIO, root: Path, stage: Path, folder: Path, packages: Packages) -> Plan:
+def resolve(io: ThreadIO, settings: Settings, root: Path, stage: Path, packages: Packages) -> Plan:
     if not packages.names:
         return Plan(outcome=Outcome.BLOCKED, summary="This catalog permits only package removal")
-    keyring(Path("/usr/share/keyrings/debian-archive-keyring.pgp"))
-    opts = options(root, stage, folder, packages)
+    stage_sources(
+        io, stage, settings.apt_source_max_bytes, include_chatgpt=packages.requires_chatgpt_source
+    )
+    opts = options(stage)
     for name in ("lists", "archives"):
         (stage / name).mkdir(mode=0o755)
-    query(io, ["/usr/bin/apt-get", *opts, "update", "--error-on=any"], root, 180)
-    external = archive(io, stage, packages)
+    query(
+        io,
+        ["/usr/bin/apt-get", *opts, "update", "--error-on=any"],
+        root,
+        settings.apt_index_timeout,
+    )
+    external = archive(io, settings, stage, packages)
     targets = [str(external[0])] if external else packages.candidates()
     args = ["--no-remove", "--no-install-recommends", "install", "--", *targets]
     rows = closure(query(io, ["/usr/bin/apt-get", *opts, "--simulate", *args], root))
@@ -416,6 +449,7 @@ def resolve(io: ThreadIO, root: Path, stage: Path, folder: Path, packages: Packa
         root,
         opts,
         {name: new for name, (_, new) in rows.items() if not (external and name in packages.names)},
+        settings.apt_metadata_batch,
     )
     resources = []
     for name in names:
@@ -458,7 +492,7 @@ def resolve(io: ThreadIO, root: Path, stage: Path, folder: Path, packages: Packa
     )
 
 
-def package_plan(io: ThreadIO, plugin_id: str) -> Plan:
+def package_plan(io: ThreadIO, settings: Settings, plugin_id: str) -> Plan:
     if not current_target(io)[1]:
         return Plan(
             outcome=Outcome.BLOCKED, summary="Requires supported Debian 13 and native architecture"
@@ -466,9 +500,9 @@ def package_plan(io: ThreadIO, plugin_id: str) -> Plan:
     with tempfile.TemporaryDirectory(prefix="setup-system-apt-plan-") as directory:
         return resolve(
             io,
+            settings,
             resource_root(),
             Path(directory),
-            vendor_folder(plugin_id),
             package_policy(plugin_id),
         )
 
@@ -577,10 +611,6 @@ def package_policy(plugin_id: str) -> Packages:
         raise ValueError("No reviewed Debian package policy for this extension") from error
 
 
-def vendor_folder(plugin_id: str) -> Path:
-    return INSTALLED / "plugins" / plugin_id / f"setup_system_plugin_{plugin_id}" / "resources"
-
-
 def apply_packages(io: ThreadIO, plugin_id: str, action_id: str, plan: Plan) -> None:
     approval = Approval.model_validate(
         {
@@ -589,13 +619,16 @@ def apply_packages(io: ThreadIO, plugin_id: str, action_id: str, plan: Plan) -> 
             "plan": plan,
         }
     )
-    run_native_play(io, plugin_id, "@apt", {"approval": approval.model_dump(mode="json")}, "sudo")
+    run_native_operation(
+        io, NativeOperation.PACKAGES, {"approval": approval.model_dump(mode="json")}
+    )
 
 
-def privileged(io: ThreadIO, approval: Approval) -> None:
+def privileged(io: ThreadIO, settings: Settings, approval: Approval) -> None:
     if os.geteuid() != 0 or not current_target(io)[1]:
         raise ValueError("Unsupported package execution context")
     packages = package_policy(approval.plugin_id)
+    packages.validate_action(approval.action_id)
     verify_installation(io, INSTALLED)
     if approval.action_id in SERVICE_TRANSITIONS:
         if (
@@ -624,7 +657,7 @@ def privileged(io: ThreadIO, approval: Approval) -> None:
         confirmed = (
             removal(io, INSTALLED, packages, approval.plan.resources)
             if removing
-            else resolve(io, INSTALLED, stage, vendor_folder(approval.plugin_id), packages)
+            else resolve(io, settings, INSTALLED, stage, packages)
         )
         if confirmed != approval.plan or confirmed.outcome != Outcome.READY:
             raise ValueError("Package plan changed at privilege boundary")
@@ -636,6 +669,7 @@ def privileged(io: ThreadIO, approval: Approval) -> None:
             io.command(
                 [
                     "/usr/bin/apt-get",
+                    *_apt_options(APT_ISOLATION),
                     "-o",
                     "DPkg::Pre-Install-Pkgs::=" + hook,
                     "-o",
@@ -646,7 +680,7 @@ def privileged(io: ThreadIO, approval: Approval) -> None:
                     *[r.identity for r in confirmed.resources],
                 ],
                 check=True,
-                env=apt_environment(INSTALLED),
+                env=apt_environment(_apt_config(stage)),
                 stdin=subprocess.DEVNULL,
                 output_fd=sys.stderr.fileno(),
                 cancellation=CancellationPolicy.SAFE_BOUNDARY,
@@ -659,7 +693,7 @@ def privileged(io: ThreadIO, approval: Approval) -> None:
             raise ValueError("Reviewed package archive unavailable")
         args = [
             "/usr/bin/apt-get",
-            *options(INSTALLED, stage, vendor_folder(approval.plugin_id), packages),
+            *options(stage),
             "-o",
             "DPkg::Pre-Install-Pkgs::=" + hook,
             "-o",
@@ -671,7 +705,7 @@ def privileged(io: ThreadIO, approval: Approval) -> None:
             "--",
             *targets,
         ]
-        with defer_services(Path("/usr/sbin/policy-rc.d")):
+        with defer_services(io.native_files, Path("/usr/sbin/policy-rc.d")):
             io.command(
                 args,
                 check=True,
@@ -679,7 +713,7 @@ def privileged(io: ThreadIO, approval: Approval) -> None:
                 output_fd=sys.stderr.fileno(),
                 cancellation=CancellationPolicy.SAFE_BOUNDARY,
                 cwd="/",
-                env=apt_environment(INSTALLED),
+                env=apt_environment(_apt_config(stage)),
             )
 
 
@@ -691,7 +725,7 @@ def check(io: ThreadIO, stage: Path) -> None:
     ):
         raise ValueError("Unapproved package staging path")
     receipt = stage / "approval.json"
-    protected(receipt, directory=False)
+    io.native_files.protected(receipt, directory=False)
     approval = Approval.model_validate_json(receipt.read_bytes())
     packages = package_policy(approval.plugin_id)
     if any(
@@ -710,7 +744,7 @@ def check(io: ThreadIO, stage: Path) -> None:
             [str(NATIVE_PYTHON), "-I", "-B", "-m", guard],
             timeout=30,
             stdin=subprocess.DEVNULL,
-            env=apt_environment(INSTALLED),
+            env=apt_environment(_apt_config(stage)),
             cwd="/",
             stream_output=True,
         )
@@ -778,7 +812,7 @@ def verify_hook(io: ThreadIO, stage: Path, approval: Approval) -> None:
                 or path.suffix != ".deb"
             ):
                 raise ValueError("Unapproved dpkg input")
-            protected(path, directory=False)
+            io.native_files.protected(path, directory=False)
             with path.open("rb") as archive:
                 if hashlib.file_digest(archive, "sha256").hexdigest() != checksum:
                     raise ValueError("Package archive no longer matches its signed index")
@@ -825,7 +859,7 @@ cli = typer.Typer(add_completion=False, pretty_exceptions_enable=False)
 def apply_command() -> None:
     async def run() -> None:
         async with download_session() as downloads:
-            await run_native(_apply_command, NativeProcess(), downloads)
+            await run_native(_apply_command, True, downloads)
 
     anyio.run(run)
 
@@ -837,7 +871,7 @@ def _apply_command(
     raw = sys.stdin.buffer.read(262145)
     if len(raw) > 262144:
         raise ValueError("Package approval exceeds request size limit")
-    privileged(io, Authorization.model_validate_json(raw).approval)
+    privileged(io, load_settings(Settings), Authorization.model_validate_json(raw).approval)
 
 
 @cli.command("check")
@@ -854,7 +888,5 @@ if __name__ == "__main__":
     try:
         cli()
     except Exception as exc:
-        from setup_system.diagnostics import Redactor, present_error
-
-        typer.echo(present_error(exc, Redactor()).text, err=True)
+        typer.echo(report_failure(exc).text, err=True)
         raise SystemExit(1) from None

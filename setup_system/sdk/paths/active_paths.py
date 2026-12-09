@@ -15,11 +15,14 @@ _current_user: ContextVar[UserPaths | None] = ContextVar("current_user_paths", d
 _current_app: ContextVar[AppPaths | None] = ContextVar("current_app_paths", default=None)
 
 
-def user_paths() -> UserPaths:
-    current = _current_user.get()
+def require_user_paths(current: UserPaths | None) -> UserPaths:
     if current is None:
         raise SetupError(ERROR_PLATFORM_CONTEXT_UNAVAILABLE)
     return current
+
+
+def user_paths() -> UserPaths:
+    return require_user_paths(_current_user.get())
 
 
 def application_paths() -> AppPaths:

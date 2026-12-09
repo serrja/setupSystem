@@ -15,7 +15,7 @@ from setup_system.sdk.plugins import (
     local_action,
 )
 from setup_system.sdk.system import PackageSelection
-from setup_system_plugin_docker import authentication, contexts, daemon, images
+from setup_system_plugin_docker import contexts, daemon, images
 from setup_system_plugin_docker import services as systemd
 from setup_system_plugin_docker.actions import PluginActions
 from setup_system_plugin_docker.configuration.settings import Settings
@@ -23,7 +23,6 @@ from setup_system_plugin_docker.enums import DockerAction
 from setup_system_plugin_docker.mode import DaemonMode
 from setup_system_plugin_docker.models import Context, Image
 from setup_system_plugin_docker.program_configuration import Daemon, RemoveContexts
-from setup_system_plugin_docker.registry import Registry, SignIn
 
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
@@ -32,7 +31,7 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
     return PluginDefinition(
         name="Docker",
         settings_model=Settings,
-        services=services,
+        choices=services.choices,
         actions=(
             ActionDefinition(
                 Action(
@@ -46,8 +45,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -61,8 +58,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -77,8 +72,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 PackageSelection,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -88,8 +81,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     step_key="check",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             local_action(
                 Action(
@@ -153,41 +144,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 systemd.user_plan,
                 systemd.verify_user,
                 systemd.transition,
-            ),
-            local_action(
-                Action(
-                    id=DockerAction.LOGIN,
-                    label="Registry login",
-                    mode=ActionMode.MUTATION,
-                    step_key="login",
-                    page="accounts",
-                    target="login",
-                    permissions=[Permission.ACCOUNT_STATUS, Permission.NATIVE_TERMINAL],
-                    description=(
-                        "Open the official client in a separate terminal and verify the "
-                        "selected sign-in."
-                    ),
-                ),
-                Settings,
-                SignIn,
-                authentication.login_plan,
-                authentication.verify_login,
-                authentication.login,
-            ),
-            local_action(
-                Action(
-                    id=DockerAction.LOGOUT,
-                    label="Registry logout",
-                    mode=ActionMode.MUTATION,
-                    step_key="logout",
-                    page="accounts",
-                    target="logout",
-                ),
-                Settings,
-                Registry,
-                authentication.logout_plan,
-                authentication.verify_logout,
-                authentication.logout,
             ),
             local_action(
                 Action(

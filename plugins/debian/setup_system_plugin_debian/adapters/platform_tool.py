@@ -5,15 +5,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Literal
 
 import anyio
 import typer
 from pydantic import JsonValue, TypeAdapter
-from setup_system_plugin_linux.authorization import NativeProcess
+from setup_system_debian_platform.native import NativeOperation
 
-from setup_system.bootstrap import run_native
 from setup_system.sdk.processes import ThreadIO
+from setup_system.standalone import report_failure, run_native
 from setup_system_plugin_debian.adapters import apt, inspection, layout, native, platform
 from setup_system_plugin_debian.types.package_name import PackageName
 
@@ -74,35 +73,33 @@ def _observations_command(io: ThreadIO, home: Path) -> None:
     _emit(inspection.observations(io, home))
 
 
-@cli.command("verify-resource")
-def verify_resource_command(path: Path, relative: str) -> None:
-    anyio.run(run_native, lambda io: _verify_resource_command(io, path, relative))
+@cli.command("verify-backend")
+def verify_backend_command(path: Path) -> None:
+    anyio.run(run_native, lambda io: _verify_backend_command(io, path))
 
 
-def _verify_resource_command(io: ThreadIO, path: Path, relative: str) -> None:
-    """Check that a package-owned resource still matches its declaration."""
-    layout.require_installed_resource(io, path, relative)
+def _verify_backend_command(io: ThreadIO, path: Path) -> None:
+    layout.verify_backend(io, path)
     _emit(True)
 
 
-@cli.command("play")
-def play_command(plugin: str, recipe: str, method: str, descriptor: int) -> None:
+@cli.command("apply")
+def apply_command(operation: NativeOperation, descriptor: int) -> None:
     anyio.run(
         run_native,
-        lambda io: _play_command(io, plugin, recipe, method, descriptor),
-        NativeProcess(),
+        lambda io: _apply_command(io, operation, descriptor),
+        True,
     )
 
 
-def _play_command(io: ThreadIO, plugin: str, recipe: str, method: str, descriptor: int) -> None:
+def _apply_command(io: ThreadIO, operation: NativeOperation, descriptor: int) -> None:
     """Apply one approved native recipe after reading a bounded descriptor."""
-    auth = TypeAdapter(Literal["su", "sudo"]).validate_python(method)
     with os.fdopen(descriptor, "rb") as stream:
         payload = stream.read(65537)
     if len(payload) > 65536:
         raise ValueError("Oversized native request")
-    native.run_native_play(
-        io, plugin, recipe, TypeAdapter(dict[str, JsonValue]).validate_json(payload), auth
+    native.run_native_operation(
+        io, operation, TypeAdapter(dict[str, JsonValue]).validate_json(payload)
     )
     _emit(True)
 
@@ -111,9 +108,7 @@ def main() -> None:
     try:
         cli()
     except Exception as exc:
-        from setup_system.diagnostics import Redactor, present_error
-
-        typer.echo(present_error(exc, Redactor()).text, err=True)
+        typer.echo(report_failure(exc).text, err=True)
         raise SystemExit(1) from None
 
 

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from setup_system.sdk._validation import Inputs
 from setup_system.sdk.enums import Outcome
 from setup_system.sdk.models.action_event import ActionEvent
 from setup_system.sdk.models.error_report import ErrorReport
+from setup_system.sdk.models.inputs import Inputs
 from setup_system.sdk.models.resource import Resource
 
 

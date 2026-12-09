@@ -22,6 +22,6 @@ Root-owned directories under `/var/lib/setup-system/boot/` hold administrator-re
 4. Reboot manually. Verify a wrong password, a successful graphical unlock, the keymap and Escape fallback. Boot the recovery entry. Verify that the selected user's HOME, login and existing disk encryption still work.
 5. Restore the snapshot for an insufficient-space or failed-build run. Verify the original boot hashes and boot into the original working system. Record target, artifact SHA, result and evidence for each architecture separately.
 
-The isolated native gate exercises staging, readback, rollback and conflict handling on synthetic files. A Debian boot result requires the target exercise above. Debian documents the native [Plymouth controls](https://manpages.debian.org/trixie/plymouth/plymouth-set-default-theme.8.en.html) and [initramfs keymap option](https://manpages.debian.org/trixie/initramfs-tools-core/initramfs.conf.5.en.html).
+Inspect the local package artifacts and boot plan before machine acceptance. A Debian boot result requires the target exercise above. Debian documents the native [Plymouth controls](https://manpages.debian.org/trixie/plymouth/plymouth-set-default-theme.8.en.html) and [initramfs keymap option](https://manpages.debian.org/trixie/initramfs-tools-core/initramfs.conf.5.en.html).
 
 Open the extension’s **Help** tab for offline instructions. [Plymouth Help](../setup_system_plugin_plymouth/help.md)

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from setup_system_debian_platform.system_facts import SystemSnapshot
 from setup_system_plugin_linux.posix.account_identity import TargetUser
-from setup_system_plugin_linux.posix.identity import validate_user_path
+from setup_system_plugin_linux.posix.system_paths import protected
 
 from setup_system.sdk.processes import ThreadIO
 
@@ -37,12 +37,10 @@ class DesktopSystem:
     def __init__(
         self,
         io: ThreadIO,
-        root: Path,
         *,
         paths: DesktopPaths | None = None,
         owner_uid: int = 0,
     ) -> None:
-        self.root = root
         self.io = io
         self.run: Runner = io.command
         self.paths = DesktopPaths() if paths is None else paths
@@ -71,9 +69,7 @@ class DesktopSystem:
         *,
         snapshot: SystemSnapshot | None = None,
     ) -> DesktopPlan:
-        return plan_login(
-            self.io, self.root, self.files, self._command, target, environment, snapshot
-        )
+        return plan_login(self.io, self.files, self._command, target, environment, snapshot)
 
     def revalidate(
         self,
@@ -104,19 +100,10 @@ class DesktopSystem:
             current_mode = None if digest is None else stat.S_IMODE(item.path.lstat().st_mode)
             if (digest, current_mode) != (item.observed, item.observed_mode):
                 raise ValueError("Managed desktop destination changed after planning")
-        launcher = validate_user_path(
-            Path(plan.environment["XDG_DATA_HOME"]) / "setup-system/bin/start-hyprland", plan.target
-        )
-        if not launcher.is_file():
-            raise ValueError("The selected user session launcher is missing or unsafe")
-        info = launcher.lstat()
-        if (
-            info.st_uid != plan.target.uid
-            or info.st_nlink != 1
-            or info.st_mode & 0o022
-            or not info.st_mode & stat.S_IXUSR
-        ):
-            raise ValueError("The selected user session launcher is missing or unsafe")
+        launcher = Path("/usr/bin/start-hyprland")
+        protected(launcher, directory=False)
+        if not os.access(launcher, os.X_OK):
+            raise ValueError("Install the protected Hyprland session entry point")
         changed = any(
             item.observed != hashlib.sha256(item.content).hexdigest()
             or stat.S_IMODE(item.path.stat().st_mode) != item.mode

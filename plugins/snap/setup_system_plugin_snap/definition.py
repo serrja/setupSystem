@@ -17,9 +17,9 @@ from setup_system.sdk.plugins import (
 )
 from setup_system.sdk.system import PackageSelection
 from setup_system_plugin_snap.actions import PluginActions
-from setup_system_plugin_snap.catalog import Selection
 from setup_system_plugin_snap.configuration.settings import Settings
 from setup_system_plugin_snap.enums import SnapAction
+from setup_system_plugin_snap.models.selection import Selection
 
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
@@ -28,7 +28,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
     return PluginDefinition(
         name="Snap",
         settings_model=Settings,
-        services=services,
+        choices=services.choices,
+        inspect=services.inspect,
         actions=(
             ActionDefinition(
                 Action(
@@ -43,7 +44,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 ),
                 Inputs,
                 services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -58,7 +58,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 ),
                 Inputs,
                 services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -74,7 +73,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 ),
                 PackageSelection,
                 services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -113,7 +111,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 ),
                 Inputs,
                 services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(

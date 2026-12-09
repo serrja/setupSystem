@@ -20,7 +20,6 @@ from packaging.version import InvalidVersion, Version
 from setup_system.configuration.package_settings import PackageSettings
 from setup_system.errors.catalog import (
     ERROR_PACKAGE_ENVIRONMENT_UNMANAGED,
-    ERROR_PACKAGE_TOOL_UNCONFIGURED,
     ERROR_PACKAGE_TOOL_VERSION_UNSUPPORTED,
 )
 from setup_system.infrastructure.discovery import discover_plugins
@@ -61,8 +60,6 @@ class WheelInstaller:
 
     async def connect(self, wheel: Path) -> None:
         interpreter = await asyncio.to_thread(self.interpreter)
-        if self.settings.uv_executable is None:
-            raise SetupError(ERROR_PACKAGE_TOOL_UNCONFIGURED)
         lock = AsyncFileLock(self.root / ".setup-system-package.lock", timeout=0)
         try:
             async with lock:

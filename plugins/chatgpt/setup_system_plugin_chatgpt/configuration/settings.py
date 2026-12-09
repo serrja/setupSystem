@@ -1,15 +1,9 @@
-from __future__ import annotations
+"""Settings for the install-only extension."""
 
-from pydantic import Field
-from setup_system_plugin_chatgpt.configuration.defaults import EXECUTABLE
+from pydantic_settings import SettingsConfigDict
 
-from setup_system.sdk.configuration import ExecutableSettings
-from setup_system.sdk.types import PathAbs
+from setup_system.sdk.configuration import PluginSettings, plugin_env_prefix
 
 
-class Settings(ExecutableSettings):
-    """Settings for this extension."""
-
-    executable: PathAbs = Field(
-        default=EXECUTABLE, description="Absolute path of the local program."
-    )
+class Settings(PluginSettings):
+    model_config = SettingsConfigDict(env_prefix=plugin_env_prefix("chatgpt"))

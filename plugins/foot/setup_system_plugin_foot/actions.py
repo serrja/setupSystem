@@ -7,15 +7,12 @@ from pathlib import Path
 from setup_system_plugin_linux.files.directories import user_directories
 
 from setup_system.sdk.configuration import PluginSettings
-from setup_system.sdk.plugins import ActionServices, Inputs
-from setup_system_plugin_foot.configuration.defaults import EXECUTABLE
+from setup_system.sdk.plugins import Inputs
 from setup_system_plugin_foot.configuration.settings import Settings
 from setup_system_plugin_foot.configuration.terminal_ini import terminal_ini
 
 
-class PluginActions(ActionServices):
-    executable = str(EXECUTABLE)
-
+class PluginActions:
     def mode(self, path: Path) -> int:
         return 0o700 if path.suffix in {".sh", ".py"} or path.name == "start-hyprland" else 0o600
 
@@ -24,4 +21,4 @@ class PluginActions(ActionServices):
             raise ValueError("Expected Foot settings.")
         paths = user_directories()
         directory = paths["config"] / "hypr/setup-system"
-        return {directory / "foot.ini": terminal_ini(settings.font_size)}
+        return {directory / "foot.ini": terminal_ini(settings)}

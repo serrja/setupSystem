@@ -10,10 +10,10 @@ from setup_system_plugin_debian.models.package_policy import Packages
 
 PACKAGE_CATALOG = MappingProxyType(
     {
-        "chatgpt": Packages(names=("chatgpt",), vendor_source=True),
+        "chatgpt": Packages(names=("chatgpt",), requires_chatgpt_source=True),
         "docker": Packages(names=("docker-cli", "docker.io", "jq"), service="docker.service"),
         "foot": Packages(names=("foot",)),
-        "gh": Packages(names=("gh", "libglib2.0-bin"), vendor_source=True),
+        "gh": Packages(names=("gh",)),
         "git": Packages(names=("git", "openssh-client"), retired_names=("gh", "libglib2.0-bin")),
         "greeter": Packages(
             names=("greetd", "gtkgreet", "cage"),

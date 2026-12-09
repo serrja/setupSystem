@@ -2,25 +2,31 @@
 
 from __future__ import annotations
 
-from setup_system.configuration.defaults import UI_CHOICE_PAGE_SIZE
+from typing import NamedTuple
+
+
+class ChoicePolicy(NamedTuple):
+    page_size: int
+    debounce_seconds: float
 
 
 class ChoiceResults:
-    def __init__(self) -> None:
+    def __init__(self, page_size: int) -> None:
+        self.page_size = page_size
         self.generation = 0
         self.options: tuple[str, ...] = ()
-        self.limit = UI_CHOICE_PAGE_SIZE
+        self.limit = self.page_size
 
     def begin(self) -> int:
         self.generation += 1
         return self.generation
 
     def replace(self, options: list[str] | None) -> None:
-        self.limit = UI_CHOICE_PAGE_SIZE
+        self.limit = self.page_size
         self.options = tuple(options) if options is not None else ()
 
     def extend(self) -> None:
-        self.limit += UI_CHOICE_PAGE_SIZE
+        self.limit += self.page_size
 
     @property
     def has_more(self) -> bool:

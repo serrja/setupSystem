@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import hashlib
-from importlib.resources import files
-from importlib.resources import files as package_files
 from pathlib import Path
 
+import anyio
 from setup_system_debian_platform.native import (
+    NativeOperation,
     current_boot_identity,
     current_target,
-    run_native_play,
+    run_native_operation,
 )
 from setup_system_debian_platform.system_facts import SystemSnapshot
 from setup_system_plugin_linux.files.directories import user_directories
@@ -19,7 +19,6 @@ from setup_system_plugin_linux.posix.identity import resolve_target, user_enviro
 
 from setup_system.sdk.configuration import PluginSettings
 from setup_system.sdk.plugins import (
-    ActionServices,
     FileResourceKind,
     Inputs,
     LifecycleAction,
@@ -30,18 +29,15 @@ from setup_system.sdk.plugins import (
     ResourceOwnership,
     Result,
     Values,
-    run_sync,
 )
+from setup_system.sdk.plugins.context import require_context
 from setup_system.sdk.processes import ThreadIO
 from setup_system.sdk.system import CapabilityRequest
-from setup_system_plugin_greeter.configuration.defaults import EXECUTABLE
 from setup_system_plugin_greeter.enums import PluginAction, ResourceKind
 from setup_system_plugin_greeter.models import Confirmation
 
 from .login import DesktopSystem
 from .models import DesktopPlan
-
-FOLDER = Path(str(package_files("setup_system_plugin_greeter").joinpath("resources")))
 
 
 async def platform_facts(context: PluginContext | None, detail: str = "target") -> Values:
@@ -62,9 +58,7 @@ def facts(
 ) -> DesktopPlan:
     if session is None and not current_target(io)[1]:
         raise ValueError("Graphical login activation requires Debian 13.")
-    return DesktopSystem(io, Path(str(files("setup_system_plugin_greeter") / "resources"))).plan(
-        user, user_environment(user, roots), snapshot=session
-    )
+    return DesktopSystem(io).plan(user, user_environment(user, roots), snapshot=session)
 
 
 def snapshot(
@@ -151,8 +145,9 @@ def uninstall_guard() -> Plan | None:
     return None
 
 
-class PluginActions(ActionServices):
-    executable = str(EXECUTABLE)
+class PluginActions:
+    def __init__(self, context: PluginContext | None) -> None:
+        self.context = context
 
     async def login_plan(self, context: PluginContext | None) -> Plan:
         facts = await platform_facts(context, "session")
@@ -162,8 +157,11 @@ class PluginActions(ActionServices):
                 summary="Graphical login requires a supported Debian target.",
                 outcome=Outcome.BLOCKED,
             )
-        return await run_sync(
-            activate_plan, self.io, SystemSnapshot.model_validate(facts["session"]), boot
+        return await anyio.to_thread.run_sync(
+            activate_plan,
+            require_context(self.context).io,
+            SystemSnapshot.model_validate(facts["session"]),
+            boot,
         )
 
     async def plan(
@@ -176,10 +174,10 @@ class PluginActions(ActionServices):
         if action_id == PluginAction.ACTIVATE_LOGIN:
             return await self.login_plan(context)
         if action_id == LifecycleAction.UNINSTALL:
-            blocked = await run_sync(uninstall_guard)
+            blocked = await anyio.to_thread.run_sync(uninstall_guard)
             if blocked:
                 return blocked
-        return await super().plan(action_id, settings, inputs, context)
+        return await require_context(context).plan_declared(action_id, inputs)
 
     async def observe_login(
         self,
@@ -211,13 +209,13 @@ def apply_native(
         or confirmation.consent.intended != plan.resource(ResourceKind.BOOT).before
     ):
         raise ValueError("Recheck the selected login identity.")
-    run_native_play(io, "greeter", "activate.yml", confirmation.model_dump(mode="json"), "sudo")
+    run_native_operation(io, NativeOperation.GREETER, confirmation.model_dump(mode="json"))
 
 
 def activate(io: ThreadIO, change: Confirmation) -> None:
     if not current_target(io)[1] or current_boot_identity(io) != change.boot:
         raise ValueError("Boot identity changed.")
     account = resolve_target(change.user)
-    system = DesktopSystem(io, Path(str(files("setup_system_plugin_greeter") / "resources")))
+    system = DesktopSystem(io)
     native = system.revalidate(change.consent, account, user_environment(account, change.roots))
     system.apply(native)

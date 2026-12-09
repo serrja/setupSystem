@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import anyio
 from setup_system_plugin_linux.files.cleanup import file_removal, remove_file
 from setup_system_plugin_linux.files.file_publication import observe
 
@@ -14,7 +15,6 @@ from setup_system.sdk.plugins import (
     ResourceEffect,
     Result,
     bounded,
-    run_sync,
 )
 from setup_system_plugin_codex.configuration.settings import Settings
 
@@ -23,29 +23,29 @@ from . import release
 
 @bounded
 def install_plan(call: ActionCall[Settings, Inputs]) -> Plan:
-    return release.plan(call.action_id, release.resolve(call.io))
+    return release.plan(call.settings, call.action_id, release.resolve(call.io, call.settings))
 
 
 @bounded
 def install(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:
-    return release.install(call.io, call.action_id, plan)
+    return release.install(call.io, call.settings, call.action_id, plan)
 
 
 @bounded
 def removal_plan(call: ActionCall[Settings, Inputs]) -> Plan:
-    return file_removal(release.binary())
+    return file_removal(release.binary(call.settings))
 
 
 @bounded
 def remove(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:
-    return remove_file(release.binary(), plan)
+    return remove_file(release.binary(call.settings), plan)
 
 
 async def verify(call: ActionCall[Settings, Inputs], plan: Plan) -> Result:
     (row,) = plan.resources
-    if row.kind != FileResourceKind.FILE or row.identity != str(release.binary()):
+    if row.kind != FileResourceKind.FILE or row.identity != str(release.binary(call.settings)):
         raise ValueError("The approved resource does not identify the reviewed CLI binary")
-    current = await run_sync(observe, release.binary())
+    current = await anyio.to_thread.run_sync(observe, release.binary(call.settings))
     ok = (
         current is None
         if row.effect == ResourceEffect.REMOVE

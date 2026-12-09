@@ -7,8 +7,6 @@ import hmac
 import re
 import socket
 import ssl
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from urllib.parse import urljoin
 
 import anyio
@@ -16,7 +14,7 @@ import httpx
 from pydantic import TypeAdapter
 from tenacity import AsyncRetrying, retry_if_exception, stop_after_attempt, wait_exponential
 
-from setup_system.configuration import defaults
+from setup_system.configuration.download_settings import DownloadSettings
 from setup_system.infrastructure.downloading.https_url import validate_https_url
 from setup_system.sdk.enums.download_failure import DownloadFailure
 from setup_system.sdk.errors.download import DownloadError
@@ -48,10 +46,13 @@ class DownloadClient:
     """Reuse an anonymous HTTP transport for bounded idempotent reads."""
 
     def __init__(
-        self, client: httpx.AsyncClient, budget: int = defaults.ARTIFACT_TRANSFER_BUDGET
+        self, client: httpx.AsyncClient, settings: DownloadSettings, budget: int | None = None
     ) -> None:
         self.client = client
-        self.budget = _budget.validate_python(budget)
+        self.settings = settings
+        self.budget = _budget.validate_python(
+            settings.transfer_budget if budget is None else budget
+        )
         self._available = self.budget
         self._condition = anyio.Condition()
 
@@ -62,7 +63,7 @@ class DownloadClient:
             raise DownloadError(DownloadFailure.SIZE)
         host = validate_https_url(url, policy.allowed_hosts)
         try:
-            with anyio.fail_after(policy.total_timeout):
+            with anyio.fail_after(self.settings.total_timeout_seconds):
                 async with self._condition:
                     while self._available < policy.max_bytes:
                         await self._condition.wait()
@@ -70,10 +71,10 @@ class DownloadClient:
                 try:
                     async for attempt in AsyncRetrying(
                         retry=retry_if_exception(_temporary),
-                        stop=stop_after_attempt(defaults.DOWNLOAD_MAX_ATTEMPTS),
+                        stop=stop_after_attempt(self.settings.max_attempts),
                         wait=wait_exponential(
-                            multiplier=defaults.DOWNLOAD_RETRY_DELAY,
-                            max=defaults.DOWNLOAD_MAX_DELAY,
+                            multiplier=self.settings.retry_delay,
+                            max=self.settings.max_retry_delay,
                         ),
                         reraise=True,
                     ):
@@ -89,7 +90,7 @@ class DownloadClient:
         raise RuntimeError("Download retry finished without a response")
 
     async def _read(self, url: str, policy: DownloadPolicy, digest: str | None) -> bytes:
-        for _ in range(defaults.DOWNLOAD_REDIRECT_LIMIT + 1):
+        for _ in range(self.settings.redirect_limit + 1):
             host = validate_https_url(url, policy.allowed_hosts)
             # Construct each request without client credentials, cookies or auth headers.
             request = httpx.Request(
@@ -114,7 +115,7 @@ class DownloadClient:
                     )
                 data = bytearray()
                 async for block in response.aiter_raw(
-                    min(defaults.ARTIFACT_TRANSFER_CHUNK, policy.max_bytes + 1)
+                    min(self.settings.transfer_chunk_bytes, policy.max_bytes + 1)
                 ):
                     if len(data) + len(block) > policy.max_bytes:
                         raise DownloadError(DownloadFailure.SIZE, host=host)
@@ -126,14 +127,3 @@ class DownloadClient:
                 with anyio.CancelScope(shield=True):
                     await response.aclose()
         raise DownloadError(DownloadFailure.URL)
-
-
-# The shared per-worker budget accommodates the reviewed package and model archives.
-
-
-@asynccontextmanager
-async def download_session(
-    budget: int = defaults.ARTIFACT_SESSION_BUDGET,
-) -> AsyncIterator[DownloadClient]:
-    async with httpx.AsyncClient(trust_env=False) as client:
-        yield DownloadClient(client, budget)

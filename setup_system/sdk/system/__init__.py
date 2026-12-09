@@ -2,19 +2,17 @@
 
 from __future__ import annotations
 
+from setup_system.sdk.models.capability_request import CapabilityRequest
 from setup_system.sdk.models.download_policy import DownloadPolicy
-from setup_system.sdk.models.github_release import GithubRelease
+from setup_system.sdk.models.package_selection import PackageSelection
 
 from .download import DownloadPort
-from .packages import PackageSelection
 from .provider import Provider
-from .providers import CapabilityRequest
 
 __all__ = (
     "CapabilityRequest",
     "DownloadPolicy",
     "DownloadPort",
-    "GithubRelease",
     "PackageSelection",
     "Provider",
 )

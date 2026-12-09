@@ -9,19 +9,15 @@ import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
-from setup_system_plugin_linux.files.system_files import (
-    set_new_directory_mode,
-    validate_system_path,
-)
-from setup_system_plugin_linux.files.system_publication import ObservedFile, observe_file
-from setup_system_plugin_linux.posix.atomic_rename import move_new
+from setup_system.sdk.environment.native_files import NativeFiles
+from setup_system.sdk.models.observed_file import ObservedFile
 
 DEFER_POLICY = b"#!/bin/sh\n# setupSystem temporary package-stage policy\nexit 101\n"
 ADMIN_POLICIES = {b"#!/bin/sh\nexit 101\n", b"#!/bin/sh\nexit 101"}
 
 
-def _review(path: Path) -> ObservedFile | None:
-    before = observe_file(path)
+def _review(files: NativeFiles, path: Path) -> ObservedFile | None:
+    before = files.observe(path)
     if before is not None and before.data != DEFER_POLICY:
         if before.data not in ADMIN_POLICIES:
             raise ValueError("Existing service policy needs review before safe package deferral")
@@ -32,22 +28,18 @@ def _review(path: Path) -> ObservedFile | None:
     return before
 
 
-def _directory(path: Path) -> None:
-    validate_system_path(path, is_directory=True)
-
-
-def _release(path: Path, approved: ObservedFile) -> None:
+def _release(files: NativeFiles, path: Path, approved: ObservedFile) -> None:
     area = Path(tempfile.mkdtemp(prefix=".setup-system-policy-", dir=path.parent))
-    set_new_directory_mode(area, 0o700)
+    files.mode_new_directory(area, 0o700)
     claimed = area / "displaced"
     try:
-        move_new(path, claimed, check_directory=_directory)
+        files.move_new(path, claimed)
         try:
-            if observe_file(claimed) != approved:
+            if files.observe(claimed) != approved:
                 raise RuntimeError("Temporary service policy changed; review it before retrying")
         except BaseException:
             try:
-                move_new(claimed, path, check_directory=_directory)
+                files.move_new(claimed, path)
             except FileExistsError as exc:
                 raise RuntimeError(
                     f"Service policy changed concurrently; retained {claimed}"
@@ -60,8 +52,8 @@ def _release(path: Path, approved: ObservedFile) -> None:
 
 
 @contextlib.contextmanager
-def defer_services(path: Path) -> Iterator[None]:
-    before = _review(path)
+def defer_services(files: NativeFiles, path: Path) -> Iterator[None]:
+    before = _review(files, path)
     if before is not None and before.data != DEFER_POLICY:
         yield
         return
@@ -82,7 +74,7 @@ def defer_services(path: Path) -> Iterator[None]:
             raise ValueError("Service policy changed during its review")
         os.fchmod(descriptor, 0o755)
         os.fsync(descriptor)
-        approved = observe_file(path)
+        approved = files.observe(path)
         if (
             approved is None
             or (approved.device, approved.inode) != (handle.st_dev, handle.st_ino)
@@ -92,6 +84,6 @@ def defer_services(path: Path) -> Iterator[None]:
         try:
             yield
         finally:
-            _release(path, approved)
+            _release(files, path, approved)
     finally:
         os.close(descriptor)

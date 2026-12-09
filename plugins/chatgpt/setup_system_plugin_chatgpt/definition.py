@@ -1,4 +1,4 @@
-"""Compose the installed handlers and their public action contracts."""
+"""Register the package installation backed by the selected system provider."""
 
 from __future__ import annotations
 
@@ -13,19 +13,13 @@ from setup_system.sdk.plugins import (
     PluginDefinition,
     Requirement,
 )
-from setup_system.sdk.system import PackageSelection
-from setup_system_plugin_chatgpt.actions import PluginActions
 from setup_system_plugin_chatgpt.configuration.settings import Settings
-from setup_system_plugin_chatgpt.enums import PluginAction
 
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
-    """Bind action services to the current extension context."""
-    services = PluginActions(context)
     return PluginDefinition(
         name="ChatGPT",
         settings_model=Settings,
-        services=services,
         actions=(
             ActionDefinition(
                 Action(
@@ -39,74 +33,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
-            ),
-            ActionDefinition(
-                Action(
-                    id=LifecycleAction.UPDATE,
-                    label="Update",
-                    mode=ActionMode.MUTATION,
-                    step_key="packages",
-                    target="update",
-                    permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages"),),
-                    delegate="system.packages",
-                ),
-                Inputs,
-                services.plan,
-                services.verify,
-            ),
-            ActionDefinition(
-                Action(
-                    id=LifecycleAction.UNINSTALL,
-                    label="Uninstall",
-                    mode=ActionMode.MUTATION,
-                    step_key="packages",
-                    cleanup_phase="program",
-                    target="uninstall",
-                    permissions=[Permission.ROOT],
-                    requires=(Requirement(id="system.packages"),),
-                    delegate="system.packages",
-                ),
-                PackageSelection,
-                services.plan,
-                services.verify,
-            ),
-            ActionDefinition(
-                Action(
-                    id=LifecycleAction.CHECK,
-                    label="Check ChatGPT",
-                    mode=ActionMode.READ_ONLY,
-                    step_key="check",
-                ),
-                Inputs,
-                services.plan,
-                services.verify,
-            ),
-            ActionDefinition(
-                Action(
-                    id=PluginAction.ACCOUNT,
-                    label="Account",
-                    mode=ActionMode.MANUAL,
-                    step_key="account",
-                    page="accounts",
-                ),
-                Inputs,
-                services.plan,
-                services.verify,
-            ),
-            ActionDefinition(
-                Action(
-                    id=PluginAction.SETTINGS,
-                    label="Settings",
-                    mode=ActionMode.MANUAL,
-                    step_key="settings",
-                ),
-                Inputs,
-                services.plan,
-                services.verify,
             ),
         ),
-        capabilities={},
     )

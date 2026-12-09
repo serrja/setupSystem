@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from functools import wraps
+from typing import Concatenate
 
-from setup_system.sdk._validation import Inputs
 from setup_system.sdk.configuration import PluginSettings
 from setup_system.sdk.models import Action, Plan, Result
-from setup_system.sdk.plugins.blocking import run_sync
+from setup_system.sdk.models.inputs import Inputs
 from setup_system.sdk.plugins.context import PluginContext
 from setup_system.sdk.plugins.registry import ActionDefinition
 from setup_system.sdk.processes.thread import ThreadIO
@@ -30,12 +30,24 @@ class ActionCall[S: PluginSettings, I: Inputs]:
         return self.context.io
 
 
-def bounded[**P, T](fn: Callable[P, T]) -> Callable[P, Awaitable[T]]:
-    """Adapt a blocking native or filesystem operation to the bounded thread pool."""
+def bounded[S: PluginSettings, I: Inputs, **P, T](
+    fn: Callable[Concatenate[ActionCall[S, I], P], T],
+) -> Callable[Concatenate[ActionCall[S, I], P], Awaitable[T]]:
+    """Bind the action to the worker supplied by its call context."""
 
     @wraps(fn)
-    async def invoke(*args: P.args, **kwargs: P.kwargs) -> T:
-        return await run_sync(fn, *args, **kwargs)
+    async def invoke(call: ActionCall[S, I], /, *args: P.args, **kwargs: P.kwargs) -> T:
+        return await call.io.work(fn, call, *args, **kwargs)
+
+    return invoke
+
+
+def bounded_method[M, S: PluginSettings, I: Inputs, **P, T](
+    fn: Callable[Concatenate[M, ActionCall[S, I], P], T],
+) -> Callable[Concatenate[M, ActionCall[S, I], P], Awaitable[T]]:
+    @wraps(fn)
+    async def invoke(owner: M, call: ActionCall[S, I], /, *args: P.args, **kwargs: P.kwargs) -> T:
+        return await call.io.work(fn, owner, call, *args, **kwargs)
 
     return invoke
 

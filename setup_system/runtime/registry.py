@@ -1,14 +1,14 @@
-"""Load trusted installed entry points and resolve capability selection."""
+"""Index trusted registrations and look up their declared capabilities."""
 
 from __future__ import annotations
 
-from setup_system.diagnostics import Redactor, present_error
+from collections.abc import Iterable
+
 from setup_system.errors.catalog import (
     ERROR_PLUGIN_LOAD_FAILED,
     ERROR_PLUGIN_UNKNOWN,
     ERROR_PROVIDER_UNAVAILABLE,
 )
-from setup_system.infrastructure.discovery import load_factory
 from setup_system.models.plugin_candidate import PluginCandidate
 from setup_system.runtime.provider_selection import ProviderSelection
 from setup_system.sdk.access import AuthorizationBackend
@@ -18,15 +18,18 @@ from setup_system.sdk.plugins import CapabilityHandler, Plugin, PluginContext, P
 
 
 class InstalledPlugin:
-    def __init__(self, candidate: PluginCandidate) -> None:
+    def __init__(
+        self,
+        candidate: PluginCandidate,
+        factory: Plugin | None = None,
+        definition: PluginDefinition | None = None,
+        *,
+        error: str | None = None,
+    ) -> None:
         self.candidate = candidate
-        self.error: str | None = None
-        self.factory: Plugin | None = None
-        self.definition: PluginDefinition | None = None
-        try:
-            self.factory, self.definition = load_factory(candidate)
-        except Exception as error:
-            self.error = present_error(error, Redactor()).text
+        self.error = error
+        self.factory = factory
+        self.definition = definition
 
     def bind(self, context: PluginContext) -> PluginDefinition:
         if self.factory is None or self.definition is None:
@@ -35,13 +38,9 @@ class InstalledPlugin:
 
 
 class Registry:
-    def __init__(
-        self, selection: ProviderSelection, candidates: tuple[PluginCandidate, ...] | None
-    ) -> None:
-        self.installed: dict[str, InstalledPlugin] = {}
+    def __init__(self, selection: ProviderSelection, plugins: Iterable[InstalledPlugin]) -> None:
+        self.installed = {plugin.candidate.plugin_id: plugin for plugin in plugins}
         self.selection = selection
-        if candidates is not None:
-            self.installed.update((item.plugin_id, InstalledPlugin(item)) for item in candidates)
 
     def plugin(self, plugin_id: str) -> InstalledPlugin:
         try:
@@ -62,16 +61,16 @@ class Registry:
             raise SetupError(ERROR_PROVIDER_UNAVAILABLE, capability)
         return binding
 
-    def platform(self) -> PlatformFactory | None:
+    def platform(self, enabled: set[str]) -> PlatformFactory | None:
         choices = {
             key: row.definition.platform
             for key, row in self.installed.items()
-            if row.definition is not None and row.definition.platform is not None
+            if key in enabled and row.definition is not None and row.definition.platform is not None
         }
         binding = self.selection.choose("system.context", choices)
         return binding[1] if binding is not None else None
 
-    def authorization(self, enabled: set[str]) -> AuthorizationBackend | None:
+    def authorization(self, enabled: set[str]) -> tuple[str, AuthorizationBackend] | None:
         choices = {
             key: row.definition.authorization
             for key, row in self.installed.items()
@@ -80,4 +79,4 @@ class Registry:
             and row.definition.authorization is not None
         }
         binding = self.selection.choose("system.authorization", choices)
-        return binding[1] if binding is not None else None
+        return binding

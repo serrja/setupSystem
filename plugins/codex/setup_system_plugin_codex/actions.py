@@ -4,31 +4,35 @@ from __future__ import annotations
 
 import os
 
+import anyio
+
 from setup_system.sdk.configuration import PluginSettings
+from setup_system.sdk.errors.choices import UnknownChoiceProviderError
 from setup_system.sdk.plugins import (
     ActionCall,
-    ActionServices,
     Inputs,
     Outcome,
     Plan,
     PluginContext,
     Result,
-    run_sync,
+    bounded,
 )
-from setup_system_plugin_codex.account import program
-from setup_system_plugin_codex.configuration.defaults import EXECUTABLE
+from setup_system.sdk.plugins.context import require_context
 from setup_system_plugin_codex.configuration.settings import Settings
 
 from . import client
 
 
-class PluginActions(ActionServices):
-    executable = str(EXECUTABLE)
+class PluginActions:
+    def __init__(self, context: PluginContext | None) -> None:
+        self.context = context
 
     async def inspect(
         self, settings: PluginSettings, context: PluginContext | None = None
     ) -> Result:
-        present = await run_sync(lambda: os.access(program(), os.X_OK))
+        present = await anyio.to_thread.run_sync(
+            lambda: isinstance(settings, Settings) and os.access(settings.executable, os.X_OK)
+        )
         return Result(
             outcome=Outcome.NO_CHANGES,
             message="Codex available" if present else "Codex executable unavailable",
@@ -42,27 +46,24 @@ class PluginActions(ActionServices):
         context: PluginContext | None = None,
     ) -> list[str] | None:
         if provider not in {"models", "efforts"}:
-            raise ValueError(f"Unknown Codex choice provider {provider}")
-        if not isinstance(settings, Settings) or not program().is_file():
+            raise UnknownChoiceProviderError(provider)
+        if not isinstance(settings, Settings) or not settings.executable.is_file():
             raise ValueError("Install the Codex CLI to query available models")
-        values = await client.models(self.io, program())
+        values = await client.models(require_context(self.context).io, settings.executable)
         if values is None:
             return None
         options = list(values) if provider == "models" else values.get(settings.model or "", [])
         return [option for option in options if query.casefold() in option.casefold()] or None
 
 
-async def mcp(call: ActionCall[Settings, Inputs]) -> Plan:
+@bounded
+def check(call: ActionCall[Settings, Inputs]) -> Plan:
+    path = call.settings.executable
+    if not os.access(path, os.X_OK):
+        return Plan(outcome=Outcome.BLOCKED, summary="Codex executable unavailable")
+    result = call.io.command([str(path), "--version"], check=False)
+    available = result.returncode == 0 and bool(result.stdout.strip())
     return Plan(
-        outcome=Outcome.NEEDS_USER_ACTION,
-        summary="Review a single server's source and permissions. Use codex mcp add in its native "
-        "terminal, then verify with codex mcp list.",
-    )
-
-
-async def skills(call: ActionCall[Settings, Inputs]) -> Plan:
-    return Plan(
-        outcome=Outcome.NEEDS_USER_ACTION,
-        summary="Choose the specific skill in the official client's skill manager, review its "
-        "source, and enable it for the intended scope.",
+        outcome=Outcome.NO_CHANGES if available else Outcome.BLOCKED,
+        summary="Codex CLI verified" if available else "Codex version unavailable",
     )

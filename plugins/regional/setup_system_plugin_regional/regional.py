@@ -10,10 +10,16 @@ from pathlib import Path
 from setup_system_debian_platform import xkb
 from setup_system_debian_platform.clock import timezone_file, validate_timezone
 from setup_system_debian_platform.system_facts import InspectionPaths
-from setup_system_plugin_linux.files import system_files
-from setup_system_plugin_linux.posix.system_paths import protected
 
+from setup_system.sdk.errors import SetupError
 from setup_system.sdk.processes import ThreadIO
+from setup_system_plugin_regional.native_errors import (
+    ERROR_APPLY_FAILED,
+    ERROR_CHANGE_STALE,
+    ERROR_CONFIGURATION_AMBIGUOUS,
+    ERROR_READBACK_MISMATCH,
+    ERROR_SELECTION_INVALID,
+)
 from setup_system_plugin_regional.types.regional_kind import RegionalKind
 
 KEYBOARD = Path("/etc/default/keyboard")
@@ -34,28 +40,28 @@ def _generate(io: ThreadIO, value: str) -> None:
         return
     entry = value + " UTF-8"
     if entry not in SUPPORTED.read_text().splitlines():
-        raise ValueError(f"Locale {value} is unavailable in the installed Debian locale data")
-    protected(LOCALE_GEN, directory=False)
+        raise SetupError(ERROR_SELECTION_INVALID)
+    io.native_files.protected(LOCALE_GEN, directory=False)
     original = LOCALE_GEN.read_bytes() if LOCALE_GEN.is_file() else b""
     if entry not in original.decode().splitlines():
-        system_files.write_system(
+        io.native_files.write(
             LOCALE_GEN,
             original.rstrip(b"\n") + b"\n" + entry.encode() + b"\n",
             stat.S_IMODE(LOCALE_GEN.stat().st_mode) if LOCALE_GEN.exists() else 0o644,
         )
     _command(io, ["/usr/sbin/locale-gen", "--keep-existing"])
     if not _generated(io, value):
-        raise RuntimeError("Locale generation readback failed")
+        raise SetupError(ERROR_READBACK_MISMATCH)
 
 
 def _value(path: Path, key: str) -> str | None:
     if not path.exists():
         return None
     if not path.is_file() or path.is_symlink() or path.stat().st_size > 65536:
-        raise ValueError(f"Unexpected {path} configuration")
+        raise SetupError(ERROR_CONFIGURATION_AMBIGUOUS)
     values = re.findall(rf"(?m)^{key}=(.*)$", path.read_text())
     if len(values) > 1:
-        raise ValueError(f"Ambiguous {key} in {path}")
+        raise SetupError(ERROR_CONFIGURATION_AMBIGUOUS)
     return values[0].strip().strip("\"'") if values else None
 
 
@@ -78,20 +84,19 @@ def actual(setting: str) -> str | None:
         return _value(KEYBOARD, "XKBLAYOUT")
     if setting == "locale":
         return _value(LOCALE, "LANG")
-    raise ValueError("Unknown regional setting")
+    raise SetupError(ERROR_SELECTION_INVALID)
 
 
 def _command(io: ThreadIO, args: list[str]) -> str:
     return io.command(
         args,
-        timeout=90,
         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "LC_ALL": "C"},
     ).stdout
 
 
 def validate(io: ThreadIO, setting: str, value: str | None) -> str:
     if not isinstance(value, str):
-        raise ValueError(f"Select an explicit {setting}")
+        raise SetupError(ERROR_SELECTION_INVALID)
     if setting == "timezone" and validate_timezone(value) == value:
         return value
     if setting == "keyboard":
@@ -102,9 +107,9 @@ def validate(io: ThreadIO, setting: str, value: str | None) -> str:
         if not _generated(io, value) and (
             not SUPPORTED.is_file() or value + " UTF-8" not in SUPPORTED.read_text().splitlines()
         ):
-            raise ValueError(f"Locale {value} is not supported by Debian locale data")
+            raise SetupError(ERROR_SELECTION_INVALID)
         return value
-    raise ValueError(f"Unsupported {setting} selection")
+    raise SetupError(ERROR_SELECTION_INVALID)
 
 
 def apply(io: ThreadIO, setting: RegionalKind, value: str | None, expected: str | None) -> None:
@@ -113,15 +118,15 @@ def apply(io: ThreadIO, setting: RegionalKind, value: str | None, expected: str 
     if equivalent(setting, before, desired):
         return
     if before != expected:
-        raise ValueError(f"System {setting} changed after plan confirmation")
+        raise SetupError(ERROR_CHANGE_STALE)
     path = {"keyboard": KEYBOARD, "locale": LOCALE}.get(setting)
     original = b""
     if path is not None:
-        protected(path, directory=False)
+        io.native_files.protected(path, directory=False)
         if path.exists():
             info = path.stat()
             if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
-                raise ValueError("Unsupported regional configuration file")
+                raise SetupError(ERROR_CONFIGURATION_AMBIGUOUS)
             original = path.read_bytes()
     try:
         if setting == "timezone":
@@ -135,18 +140,16 @@ def apply(io: ThreadIO, setting: RegionalKind, value: str | None, expected: str 
             if len(matches) > 1 or (
                 matches and not matches[0].lstrip("\n").startswith("XKBLAYOUT=")
             ):
-                raise ValueError("Ambiguous keyboard layout assignment")
+                raise SetupError(ERROR_CONFIGURATION_AMBIGUOUS)
             replacement = f'XKBLAYOUT="{desired}"'
             if matches:
                 text = re.sub(r"(?m)^XKBLAYOUT=.*$", replacement, text)
             else:
                 text = text.rstrip("\n") + "\n" + replacement + "\n"
             mode = stat.S_IMODE(KEYBOARD.stat().st_mode) if KEYBOARD.exists() else 0o644
-            system_files.write_system(KEYBOARD, text.encode(), mode)
+            io.native_files.write(KEYBOARD, text.encode(), mode)
             _command(io, ["/usr/bin/setupcon", "--keyboard-only", "--save-only"])
         if not equivalent(setting, actual(setting), desired):
-            raise RuntimeError(f"{setting.title()} readback failed")
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(
-            f"Applying {setting} failed. Inspect the current configuration for partial changes."
-        ) from exc
+            raise SetupError(ERROR_READBACK_MISMATCH)
+    except (OSError, ValueError, SetupError, subprocess.SubprocessError) as exc:
+        raise SetupError(ERROR_APPLY_FAILED) from exc

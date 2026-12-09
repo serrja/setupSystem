@@ -23,20 +23,22 @@ from setup_system.sdk.processes import ThreadIO
 from setup_system.sdk.system import CapabilityRequest, PackageSelection
 from setup_system_plugin_debian.adapters import apt
 from setup_system_plugin_debian.adapters.platform import current_target
+from setup_system_plugin_debian.configuration.settings import Settings
 from setup_system_plugin_debian.models import PackageRequest
 
 
-def proposal(io: ThreadIO, request: PackageRequest) -> Plan:
+def proposal(io: ThreadIO, settings: Settings, request: PackageRequest) -> Plan:
     if not current_target(io)[1]:
         return Plan(
             summary="This release requires Debian 13 and a supported architecture.",
             outcome=Outcome.BLOCKED,
         )
     policy = apt.package_policy(request.consumer)
+    policy.validate_action(request.action)
     if request.action in apt.SERVICE_TRANSITIONS:
         return apt.service_plan(io, request.action, policy)
     if request.action in (LifecycleAction.INSTALL, LifecycleAction.UPDATE):
-        return apt.package_plan(io, request.consumer)
+        return apt.package_plan(io, settings, request.consumer)
     return apt.uninstall_plan(io, request.consumer, PackageSelection.model_validate(request.inputs))
 
 
@@ -95,14 +97,18 @@ class PackageProvider:
                 Plan(summary="Verify packages", resources=list(params.evidence)),
             )
             return {"result": result.model_dump(mode="json")}
-        reviewed = await anyio.to_thread.run_sync(proposal, context.io, params)
+        reviewed = await anyio.to_thread.run_sync(
+            proposal, context.io, Settings.model_validate(context.settings), params
+        )
         return {"proposal": reviewed.model_dump(mode="json")}
 
     async def plan(self, request: CapabilityRequest, context: PluginContext) -> StepPlan:
         params = PackageRequest.model_validate(request.payload)
         if params.evidence is not None or params.inventory:
             raise ValueError("Unexpected readback evidence during planning")
-        reviewed = await anyio.to_thread.run_sync(proposal, context.io, params)
+        reviewed = await anyio.to_thread.run_sync(
+            proposal, context.io, Settings.model_validate(context.settings), params
+        )
         return StepPlan(
             step_key=request.step_key,
             plugin_id=context.plugin_id,

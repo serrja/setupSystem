@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from setup_system.sdk._validation import Identifier, Inputs
+from setup_system.sdk._validation import Identifier
 from setup_system.sdk.enums import ResourceEffect, ResourceOwnership
+from setup_system.sdk.models.inputs import Inputs
 
 
 class Resource(Inputs):

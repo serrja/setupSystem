@@ -12,13 +12,14 @@ from setup_system.sdk.plugins import (
     PluginDefinition,
     local_action,
 )
-from setup_system_plugin_codex import account, artifacts
 from setup_system_plugin_codex import actions as handlers
+from setup_system_plugin_codex import artifacts
 from setup_system_plugin_codex import program_configuration as configuration
 from setup_system_plugin_codex.actions import PluginActions
 from setup_system_plugin_codex.configuration.settings import Settings
 from setup_system_plugin_codex.enums import ClientAction
-from setup_system_plugin_codex.models import McpServer, Project, SignIn
+from setup_system_plugin_codex.models import McpServer
+from setup_system_plugin_codex.models.project_configuration import ProjectConfiguration
 
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
@@ -27,7 +28,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
     return PluginDefinition(
         name="Codex CLI",
         settings_model=Settings,
-        services=services,
+        choices=services.choices,
+        inspect=services.inspect,
         actions=(
             local_action(
                 Action(
@@ -38,7 +40,7 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 ),
                 Settings,
                 Inputs,
-                account.check,
+                handlers.check,
             ),
             local_action(
                 Action(
@@ -80,81 +82,10 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     permissions=[Permission.USER_FILES],
                 ),
                 Settings,
-                Project,
+                ProjectConfiguration,
                 configuration.project_plan,
                 configuration.project.verify,
                 configuration.project.execute,
-            ),
-            local_action(
-                Action(
-                    id=ClientAction.LOGIN,
-                    label="Sign in",
-                    mode=ActionMode.MUTATION,
-                    step_key="login",
-                    page="accounts",
-                    target="login",
-                    permissions=[Permission.ACCOUNT_STATUS, Permission.NATIVE_TERMINAL],
-                    description=(
-                        "Open the official client in a separate terminal and verify the "
-                        "selected sign-in."
-                    ),
-                ),
-                Settings,
-                SignIn,
-                account.login_plan,
-                account.verify_login,
-                account.login,
-            ),
-            local_action(
-                Action(
-                    id=ClientAction.STATUS,
-                    label="Account status",
-                    mode=ActionMode.READ_ONLY,
-                    step_key="status",
-                    page="accounts",
-                    permissions=[Permission.ACCOUNT_STATUS],
-                ),
-                Settings,
-                Inputs,
-                account.status_plan,
-            ),
-            local_action(
-                Action(
-                    id=ClientAction.LOGOUT,
-                    label="Sign out",
-                    mode=ActionMode.MUTATION,
-                    step_key="logout",
-                    page="accounts",
-                    target="logout",
-                    permissions=[Permission.ACCOUNT_STATUS],
-                ),
-                Settings,
-                Inputs,
-                account.logout_plan,
-                account.verify_logout,
-                account.logout,
-            ),
-            local_action(
-                Action(
-                    id=ClientAction.MCP,
-                    label="Manage MCP servers",
-                    mode=ActionMode.MANUAL,
-                    step_key="mcp",
-                ),
-                Settings,
-                Inputs,
-                handlers.mcp,
-            ),
-            local_action(
-                Action(
-                    id=ClientAction.SKILLS,
-                    label="Manage skills",
-                    mode=ActionMode.MANUAL,
-                    step_key="skills",
-                ),
-                Settings,
-                Inputs,
-                handlers.skills,
             ),
             local_action(
                 Action(

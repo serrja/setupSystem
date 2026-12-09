@@ -8,12 +8,12 @@ import stat
 import tempfile
 from pathlib import Path
 
+from setup_system.sdk.models.observed_file import ObservedFile as ObservedFile
 from setup_system_plugin_linux.files.system_files import (
     ensure_system_parent,
     set_new_directory_mode,
     validate_system_path,
 )
-from setup_system_plugin_linux.models.observed_file import ObservedFile as ObservedFile
 from setup_system_plugin_linux.posix.atomic_rename import move_new
 
 _ACCESS_ACL = "system.posix_acl_access"

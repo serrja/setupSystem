@@ -9,10 +9,16 @@ from pathlib import Path
 from setup_system_debian_platform.native import (
     current_boot_identity,
     current_target,
-    require_installed_resource,
+    verify_installed_backend,
 )
 
+from setup_system.sdk.errors import SetupError
 from setup_system.sdk.processes import ThreadIO
+from setup_system_plugin_regional.native_errors import (
+    ERROR_NATIVE_AUTHORIZATION_REQUIRED,
+    ERROR_NATIVE_REQUEST_TOO_LARGE,
+    ERROR_TARGET_REBOOTED,
+)
 
 from . import regional
 from .models import Confirmation
@@ -20,12 +26,10 @@ from .models import Confirmation
 
 def apply(io: ThreadIO, change: Confirmation) -> None:
     if os.geteuid() != 0 or not current_target(io)[1]:
-        raise ValueError("Regional changes require the installed Debian backend.")
-    require_installed_resource(
-        io, Path(__file__), "plugins/regional/setup_system_plugin_regional/change.py"
-    )
+        raise SetupError(ERROR_NATIVE_AUTHORIZATION_REQUIRED)
+    verify_installed_backend(io, Path(__file__))
     if current_boot_identity(io) != change.boot:
-        raise ValueError("The target rebooted since confirmation.")
+        raise SetupError(ERROR_TARGET_REBOOTED)
     regional.apply(io, change.setting, change.value, change.before)
 
 
@@ -34,5 +38,5 @@ def main(
 ) -> None:
     data = sys.stdin.buffer.read(16385)
     if len(data) > 16384:
-        sys.exit(2)
+        raise SetupError(ERROR_NATIVE_REQUEST_TOO_LARGE)
     apply(io, Confirmation.model_validate_json(data))

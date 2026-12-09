@@ -1,99 +1,69 @@
-"""Run one approved package-owned Ansible play with native terminal authentication."""
+"""Invoke one reviewed, package-owned operation with OS authorization."""
 
 from __future__ import annotations
 
-import base64
 import os
-import re
-from tempfile import TemporaryDirectory
-from typing import Literal, Protocol
+from pathlib import Path
+from tempfile import TemporaryFile
 
 from pydantic import JsonValue, TypeAdapter
+from setup_system_debian_platform.native import NativeOperation
 
-from setup_system.sdk.configuration import PluginSettings
-from setup_system.sdk.plugins import Inputs, Plan, Result
+from setup_system.sdk.errors import SetupError
 from setup_system.sdk.processes import ThreadIO
-from setup_system_plugin_debian.adapters.layout import (
-    INSTALLED,
-    NATIVE_ANSIBLE,
-    NATIVE_PYTHON,
-    require_installed_resource,
+from setup_system_plugin_debian.adapters.layout import INSTALLED, NATIVE_PYTHON, verify_installation
+from setup_system_plugin_debian.errors.native import (
+    ERROR_NATIVE_AUTHORIZATION_REQUIRED,
+    ERROR_NATIVE_REQUEST_TOO_LARGE,
 )
 
-_LIMIT = 262144
-_EXTRA = TypeAdapter(dict[str, JsonValue])
+_PAYLOAD = TypeAdapter(dict[str, JsonValue])
+_ENTRY_POINTS = {
+    NativeOperation.PACKAGES: ("setup_system_plugin_debian.adapters.apt", "apply"),
+    NativeOperation.CLEANUP: ("setup_system_plugin_debian.adapters.cleanup",),
+    NativeOperation.GREETER: ("setup_system_plugin_greeter.adapters.entrypoint",),
+    NativeOperation.PLYMOUTH: ("setup_system_plugin_plymouth.adapters.entrypoint",),
+    NativeOperation.REGIONAL: ("setup_system_plugin_regional.adapters.entrypoint",),
+    NativeOperation.SNAP: ("setup_system_plugin_snap.adapters.entrypoint",),
+}
 
 
-class PrivilegedChange(Protocol):
-    def __call__(
-        self, action_id: str, settings: PluginSettings, inputs: Inputs, plan: Plan
-    ) -> Result | None: ...
-
-
-def public_parameters(extra: dict[str, JsonValue]) -> str:
-    """Encode the non-secret plan as one bounded, immutable Ansible argument."""
-    content = _EXTRA.dump_json(extra)
-    if len(content) > 65536:
-        raise ValueError("Ansible parameters exceed the supported size.")
-    # Ansible trusts extra variables as templates. Only the fixed raw adapter
-    # decodes these bytes, in the input pipe of the installed native helper.
-    return "setup_system_payload=" + base64.b64encode(content).decode("ascii")
-
-
-def run_native_play(
-    io: ThreadIO,
-    plugin_id: str,
-    playbook: str,
-    extra: dict[str, JsonValue],
-    method: Literal["su", "sudo"],
+def run_native_operation(
+    io: ThreadIO, operation: NativeOperation, values: dict[str, JsonValue]
 ) -> None:
-    """Authenticate in the caller's PTY and isolate the public Ansible environment."""
     if os.geteuid() == 0 or not os.isatty(0):
-        raise ValueError("A normal-user authorization terminal is required.")
-    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", plugin_id) or (
-        playbook not in {"@apt", "@cleanup"} and not re.fullmatch(r"[a-z][a-z0-9_]*\.yml", playbook)
-    ):
-        raise ValueError("Invalid protected plugin playbook identity.")
-    owner = "debian" if playbook in {"@apt", "@cleanup"} else plugin_id
-    recipe = {"@apt": "apt.yml", "@cleanup": "cleanup.yml"}.get(playbook, playbook)
-    if method != "sudo" or owner not in {"debian", "greeter", "plymouth", "regional", "snap"}:
-        raise ValueError("This play has no installed authorization route")
-    relative = f"plugins/{owner}/setup_system_plugin_{owner}/resources/{recipe}"
-    source = INSTALLED / relative
-    require_installed_resource(io, source, relative)
-    with TemporaryDirectory(prefix="setup-system-ansible-") as stage:
+        raise SetupError(ERROR_NATIVE_AUTHORIZATION_REQUIRED)
+    verify_installation(io, INSTALLED)
+    io.native_files.protected(Path("/etc/setup-system/runtime.env"), directory=False)
+    payload = _PAYLOAD.dump_json(values)
+    if len(payload) > 65536:
+        raise SetupError(ERROR_NATIVE_REQUEST_TOO_LARGE)
+    # sudo reads the password on its controlling terminal. Only the reviewed
+    # request is readable on stdin by the selected module.
+    with TemporaryFile() as request:
+        request.write(payload)
+        request.seek(0)
         io.command(
             [
+                "/usr/bin/sudo",
+                "-p",
+                "SUDO password: ",
+                "--",
+                "/usr/bin/env",
+                "-i",
+                "PATH=/usr/bin:/bin",
+                "LC_ALL=C.UTF-8",
+                "SETUP_SYSTEM_ENV_FILE=/etc/setup-system/runtime.env",
                 str(NATIVE_PYTHON),
                 "-I",
                 "-B",
-                str(NATIVE_ANSIBLE),
-                "-i",
-                "localhost,",
-                "-c",
-                "local",
-                "--become-method",
-                method,
-                "--ask-become-pass",
-                "--extra-vars",
-                public_parameters(extra),
-                str(source),
+                "-m",
+                *_ENTRY_POINTS[operation],
             ],
-            cwd=INSTALLED,
-            env={
-                "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
-                "HOME": stage,
-                "LANG": "C.UTF-8",
-                "LC_ALL": "C.UTF-8",
-                "ANSIBLE_CONFIG": str(INSTALLED / "ansible.cfg"),
-                "ANSIBLE_HOME": stage + "/ansible",
-                "ANSIBLE_LOCAL_TEMP": stage + "/local",
-                "ANSIBLE_REMOTE_TEMP": stage + "/remote",
-                "ANSIBLE_NOCOLOR": "1",
-                "ANSIBLE_NOCOWS": "1",
-            },
+            cwd="/",
+            env={"PATH": "/usr/bin:/bin", "LC_ALL": "C.UTF-8"},
             foreground=True,
-            stdin=0,
+            stdin=request.fileno(),
             output_fd=1,
             check=True,
         )

@@ -8,7 +8,7 @@ version = "3.0.0"
 requires-python = ">=3.12"
 description = "Hyprlock desktop configuration"
 license = "MIT"
-dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system-desktop-theme>=1,<2", "setup-system>=0.7.0.dev0,<1"]
+dependencies = ["setup-system-plugin-linux>=1,<2", "setup-system>=0.7.0.dev0,<1"]
 
 [project.entry-points."setup_system.plugins"]
 hyprlock = "setup_system_plugin_hyprlock.definition:definition"

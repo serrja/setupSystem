@@ -5,12 +5,13 @@ from __future__ import annotations
 from pydantic import TypeAdapter
 
 from setup_system.sdk.configuration import PluginSettings
-from setup_system.sdk.plugins import ActionServices, PluginContext, Result
+from setup_system.sdk.errors.choices import UnknownChoiceProviderError
+from setup_system.sdk.plugins import PluginContext, Result
 from setup_system.sdk.system import CapabilityRequest
 from setup_system_plugin_cleanup.configuration.settings import Settings
 
 
-class PluginActions(ActionServices):
+class PluginActions:
     async def inspect(
         self, settings: PluginSettings, context: PluginContext | None = None
     ) -> Result:
@@ -37,7 +38,7 @@ class PluginActions(ActionServices):
     ) -> list[str] | None:
         """Return the matching page, or None when the catalog has no matches."""
         if provider != "candidates":
-            raise ValueError(f"Unknown cleanup choice provider {provider}")
+            raise UnknownChoiceProviderError(provider)
         if context is None:
             raise ValueError("A package cleanup provider is required")
         result = await context.inspect_provider(

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
-import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,10 +16,10 @@ from setup_system_plugin_linux.files.user_storage import (
 )
 
 from setup_system.sdk.paths import user_paths
-from setup_system.sdk.plugins import ActionCall, Outcome, Plan, Result, bounded
-from setup_system_plugin_codex.account import program
+from setup_system.sdk.plugins import ActionCall, Outcome, Plan, Result, bounded_method
 from setup_system_plugin_codex.configuration.settings import Settings
-from setup_system_plugin_codex.models import McpServer, PolicySource, Project
+from setup_system_plugin_codex.models import McpServer, Project
+from setup_system_plugin_codex.models.project_configuration import ProjectConfiguration
 
 from . import client
 
@@ -31,7 +29,7 @@ def original(path: Path) -> bytes:
     return capture_receipt(path).data if path.exists() else b""
 
 
-def paths(inputs: Project) -> tuple[Path, Path]:
+def paths(settings: Settings, inputs: Project) -> tuple[Path, Path]:
     if inputs.project:
         project = checked_directory(inside_home(inputs.project))
         if not (project / ".git").is_dir() or (project / ".git").is_symlink():
@@ -39,7 +37,7 @@ def paths(inputs: Project) -> tuple[Path, Path]:
         config = project / ".codex"
         instructions = project
     else:
-        config = inside_home(Path(os.environ.get("CODEX_HOME", user_paths().home / ".codex")))
+        config = inside_home(settings.config_home)
         if config == user_paths().home:
             raise ValueError("Select a dedicated Codex configuration directory")
         instructions = config
@@ -49,7 +47,7 @@ def paths(inputs: Project) -> tuple[Path, Path]:
 
 def mcp_file(call: ActionCall[Settings, McpServer]) -> dict[Path, bytes]:
     inputs = call.inputs
-    path, _ = paths(inputs)
+    path, _ = paths(call.settings, inputs)
     parsed = tomlkit.parse(original(path).decode())
     servers = parsed.setdefault("mcp_servers", tomlkit.table())
     if not isinstance(servers, dict):
@@ -65,9 +63,9 @@ def mcp_file(call: ActionCall[Settings, McpServer]) -> dict[Path, bytes]:
     return {path: tomlkit.dumps(parsed).encode()}
 
 
-def project_files(call: ActionCall[Settings, Project]) -> dict[Path, bytes]:
+def project_files(call: ActionCall[Settings, ProjectConfiguration]) -> dict[Path, bytes]:
     settings = call.settings
-    path, instructions = paths(call.inputs)
+    path, instructions = paths(settings, call.inputs)
     parsed = tomlkit.parse(original(path).decode())
     named = "default_permissions" in parsed or "permissions" in parsed
     if settings.permission.startswith(":"):
@@ -81,29 +79,25 @@ def project_files(call: ActionCall[Settings, Project]) -> dict[Path, bytes]:
         if named:
             raise ValueError("Review the existing named profile before changing sandbox mode")
         parsed["sandbox_mode"] = settings.permission
-    elif not named:
-        parsed.setdefault("sandbox_mode", "workspace-write")
     if settings.approval != "inherit":
         parsed["approval_policy"] = settings.approval
-    else:
-        parsed.setdefault("approval_policy", "on-request")
     if settings.model:
         parsed["model"] = settings.model
     if settings.effort:
         parsed["model_reasoning_effort"] = settings.effort
     desired = {path: tomlkit.dumps(parsed).encode()}
-    if settings.instructions:
-        folder = Path(__file__).parent / "resources"
-        policy = (folder / "engineering.md").read_bytes()
-        lock = PolicySource.model_validate(tomllib.loads((folder / "rules.toml").read_text()))
-        if hashlib.sha256(policy).hexdigest() != lock.sha256:
-            raise ValueError("Engineering rules differ from the reviewed source")
+    if source := call.inputs.instructions:
+        with source.path.open("rb") as stream:
+            policy = stream.read(settings.instructions_max_bytes + 1)
+        if (
+            len(policy) > settings.instructions_max_bytes
+            or hashlib.sha256(policy).hexdigest() != source.sha256
+        ):
+            raise ValueError("The selected instructions exceed their size or digest constraint")
         rule = instructions / "AGENTS.override.md"
         if not original(rule).strip():
             rule = instructions / "AGENTS.md"
-        url = f"https://github.com/{lock.repository}/blob/{lock.commit}/{lock.document}"
-        body = policy.decode().rstrip() + f"\n\n[Reviewed engineering instructions]({url})"
-        desired[rule] = managed_block(original(rule).decode(), body).encode()
+        desired[rule] = managed_block(original(rule).decode(), policy.decode().rstrip()).encode()
     return desired
 
 
@@ -121,7 +115,7 @@ class ClientFiles[I: Project]:
             call.action_id, call.settings, call.inputs, call.context
         )
 
-    @bounded
+    @bounded_method
     def execute(self, call: ActionCall[Settings, I], plan: Plan) -> Result:
         return self.publication(call).mutate(call.action_id, call.settings, call.inputs, plan)
 
@@ -129,14 +123,14 @@ class ClientFiles[I: Project]:
         return await self.publication(call).verify(plan, call.settings, call.inputs, call.context)
 
 
-project = ClientFiles[Project](project_files)
+project = ClientFiles[ProjectConfiguration](project_files)
 mcp = ClientFiles[McpServer](mcp_file)
 
 
-async def project_plan(call: ActionCall[Settings, Project]) -> Plan:
+async def project_plan(call: ActionCall[Settings, ProjectConfiguration]) -> Plan:
     settings = call.settings
     if settings.model or settings.effort:
-        available = await client.models(call.io, program())
+        available = await client.models(call.io, call.settings.executable)
         model = settings.model
         if (
             available is None

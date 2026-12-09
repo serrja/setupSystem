@@ -23,13 +23,14 @@ from setup_system_plugin_linux.posix.system_paths import protected
 from setup_system.sdk.paths import user_paths
 from setup_system.sdk.plugins import Outcome, Plan, Resource, ResourceOwnership, Result
 from setup_system.sdk.processes import ThreadIO
+from setup_system_plugin_git.configuration.settings import Settings
 from setup_system_plugin_git.enums import GitResource
 from setup_system_plugin_git.keys import public_material
 from setup_system_plugin_git.models.generate import Generate as Generate
 from setup_system_plugin_git.models.remove_local import RemoveLocal as RemoveLocal
 
 ASKPASS = Path("/usr/lib/openssh/gnome-ssh-askpass")
-KEYGEN = "/usr/bin/ssh-keygen"
+
 MARKER = ".setup-system-key-removal.json"
 KEY = "id_ed25519"
 PUBLIC = KEY + ".pub"
@@ -40,12 +41,12 @@ def directory() -> Path:
     return checked_directory(inside_home(user_paths().home / ".ssh/setup-system"))
 
 
-def native_dialog(io: ThreadIO) -> bool:
+def native_dialog(io: ThreadIO, settings: Settings) -> bool:
     env = session_environment(())
     if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")) or not os.access(ASKPASS, os.X_OK):
         return False
     protected(ASKPASS, directory=False)
-    protected(Path(KEYGEN), directory=False)
+    protected(settings.keygen_executable, directory=False)
     return True
 
 
@@ -121,7 +122,7 @@ def interrupted(path: Path) -> str:
     )
 
 
-def generate_plan(io: ThreadIO, request: Generate) -> Plan:
+def generate_plan(io: ThreadIO, settings: Settings, request: Generate) -> Plan:
     path = directory() / request.name
     if os.path.lexists(staging(path)):
         return Plan(outcome=Outcome.NEEDS_USER_ACTION, summary=interrupted(path))
@@ -129,7 +130,7 @@ def generate_plan(io: ThreadIO, request: Generate) -> Plan:
         return Plan(
             outcome=Outcome.BLOCKED, summary="The key name is already in use. Choose a new name."
         )
-    if not native_dialog(io):
+    if not native_dialog(io, settings):
         return Plan(
             outcome=Outcome.NEEDS_USER_ACTION,
             summary=(
@@ -148,9 +149,9 @@ def generate_plan(io: ThreadIO, request: Generate) -> Plan:
     )
 
 
-def generate(io: ThreadIO, request: Generate, plan: Plan) -> Result:
+def generate(io: ThreadIO, settings: Settings, request: Generate, plan: Plan) -> Result:
     path = directory() / request.name
-    if generate_plan(io, request) != plan or plan.outcome != Outcome.READY:
+    if generate_plan(io, settings, request) != plan or plan.outcome != Outcome.READY:
         return Result(outcome=Outcome.BLOCKED, message="SSH key destination or prompt changed")
     stage = staging(path)
     with private_directory(path.parent) as parent:
@@ -164,7 +165,7 @@ def generate(io: ThreadIO, request: Generate, plan: Plan) -> Result:
         env = session_environment(())
         env.update(SSH_ASKPASS=str(ASKPASS), SSH_ASKPASS_REQUIRE="force")
         created = io.command(
-            [KEYGEN, "-q", "-t", "ed25519", "-f", KEY, "-C", request.name],
+            [str(settings.keygen_executable), "-q", "-t", "ed25519", "-f", KEY, "-C", request.name],
             cwd=str(stage),
             env=env,
             stdin=subprocess.DEVNULL,
@@ -175,7 +176,7 @@ def generate(io: ThreadIO, request: Generate, plan: Plan) -> Result:
         if created.returncode or not (stage / PUBLIC).is_file():
             return Result(outcome=Outcome.NEEDS_USER_ACTION, message=interrupted(path))
         empty = io.command(
-            [KEYGEN, "-y", "-P", "", "-f", KEY],
+            [str(settings.keygen_executable), "-y", "-P", "", "-f", KEY],
             cwd=str(stage),
             env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"},
             stdin=subprocess.DEVNULL,

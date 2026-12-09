@@ -22,12 +22,11 @@ from setup_system_plugin_foot.configuration.settings import Settings
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
     """Bind action services to the current extension context."""
-    services = PluginActions(context)
+    services = PluginActions()
     publication = FilePublication(services.files, services.mode, True)
     return PluginDefinition(
         name="Foot",
         settings_model=Settings,
-        services=services,
         actions=(
             ActionDefinition(
                 Action(
@@ -37,8 +36,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     step_key="check",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -52,8 +49,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -67,8 +62,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -83,8 +76,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 PackageSelection,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(

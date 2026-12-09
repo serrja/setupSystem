@@ -14,6 +14,7 @@ import httpx
 
 from setup_system.sdk.plugins import CancellationPolicy
 from setup_system.sdk.processes import ThreadIO
+from setup_system_plugin_snap.configuration.settings import Settings
 from setup_system_plugin_snap.models.connections import Connections as Connections
 from setup_system_plugin_snap.models.interfaces import Interfaces as Interfaces
 from setup_system_plugin_snap.models.local import Local as Local
@@ -64,14 +65,18 @@ async def installed(
 
 
 async def checked_tool(
-    io: ThreadIO, *args: str, timeout: int = 20, transaction: bool = False
+    io: ThreadIO,
+    settings: Settings,
+    *args: str,
+    timeout: float | None = None,
+    transaction: bool = False,
 ) -> str:
     result = await io.run(
-        ["/usr/bin/snap", *args],
+        [str(settings.executable), *args],
         stdin=subprocess.DEVNULL,
         cwd="/",
         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": "/"},
-        timeout=None if transaction else timeout,
+        timeout=None if transaction else (settings.timeout_seconds if timeout is None else timeout),
         cancellation=CancellationPolicy.SAFE_BOUNDARY
         if transaction
         else CancellationPolicy.TERMINATE,
@@ -95,6 +100,7 @@ async def content(client: httpx.AsyncClient, name: str) -> set[str] | None:
 
 async def actual(
     io: ThreadIO,
+    settings: Settings,
     item: Native,
     publisher_id: str | None = None,
     publisher_validation: PublisherValidation = "verified",
@@ -114,7 +120,12 @@ async def actual(
     if not item.revision.isdecimal() or not re.fullmatch(r"[a-zA-Z0-9]{32}", item.id):
         raise ValueError("A signed installed revision is required")
     signed = await checked_tool(
-        io, "known", "snap-revision", "snap-id=" + item.id, "snap-revision=" + item.revision
+        io,
+        settings,
+        "known",
+        "snap-revision",
+        "snap-id=" + item.id,
+        "snap-revision=" + item.revision,
     )
     digests = re.findall(r"^snap-sha3-384: ([A-Za-z0-9_-]{64})$", signed, re.MULTILINE)
     if len(digests) != 1:
@@ -129,13 +140,17 @@ async def actual(
     )
 
 
-async def preserve_data(io: ThreadIO, client: httpx.AsyncClient, item: Revision) -> None:
+async def preserve_data(
+    io: ThreadIO, settings: Settings, client: httpx.AsyncClient, item: Revision
+) -> None:
     previous = await snapshot_sets(client, item)
-    await checked_tool(io, "save", item.name, transaction=True)
+    await checked_tool(io, settings, "save", item.name, transaction=True)
     current = await snapshot_sets(client, item)
     if current is None:
         raise ValueError("The completed snap save returned no snapshots")
     new = current if previous is None else current - previous
     if len(new) != 1:
         raise ValueError("The data snapshot could not be identified")
-    await checked_tool(io, "check-snapshot", str(new.pop()), item.name, timeout=600)
+    await checked_tool(
+        io, settings, "check-snapshot", str(new.pop()), item.name, timeout=settings.snapshot_timeout
+    )

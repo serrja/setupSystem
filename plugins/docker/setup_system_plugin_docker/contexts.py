@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from functools import partial
 
+import anyio
 from setup_system_plugin_linux.posix.commands import command
 
 from setup_system.sdk.plugins import (
@@ -14,7 +15,6 @@ from setup_system.sdk.plugins import (
     ResourceOwnership,
     Result,
     bounded,
-    run_sync,
 )
 from setup_system.sdk.processes import ThreadIO
 from setup_system_plugin_docker import program_configuration as configuration
@@ -25,17 +25,15 @@ from setup_system_plugin_docker.mode import endpoint
 from setup_system_plugin_docker.models import Context
 
 
-def context_host(io: ThreadIO, name: str) -> str | None:
-    rc, names = command(
-        io, "/usr/bin/docker", "context", "ls", "--format", "{{.Name}}", capture=True
-    )
+def context_host(io: ThreadIO, executable: str, name: str) -> str | None:
+    rc, names = command(io, executable, "context", "ls", "--format", "{{.Name}}", capture=True)
     if rc:
         raise ValueError("Docker could not enumerate client contexts")
     if name not in names.splitlines():
         return None
     rc, host = command(
         io,
-        "/usr/bin/docker",
+        executable,
         "context",
         "inspect",
         name,
@@ -51,7 +49,7 @@ def context_host(io: ThreadIO, name: str) -> str | None:
 @bounded
 def create_plan(call: ActionCall[Settings, Context]) -> Plan:
     settings, inputs = call.settings, call.inputs
-    host = context_host(call.io, inputs.name)
+    host = context_host(call.io, str(settings.executable), inputs.name)
     desired = endpoint(settings)
     if host and host != desired:
         return Plan(
@@ -78,7 +76,7 @@ def create(call: ActionCall[Settings, Context], plan: Plan) -> Result:
     settings, inputs = call.settings, call.inputs
     rc, _ = command(
         call.io,
-        "/usr/bin/docker",
+        str(settings.executable),
         "context",
         "create",
         inputs.name,
@@ -89,7 +87,9 @@ def create(call: ActionCall[Settings, Context], plan: Plan) -> Result:
 
 
 async def verify_created(call: ActionCall[Settings, Context], plan: Plan) -> Result:
-    ok = await run_sync(context_host, call.io, call.inputs.name) == endpoint(call.settings)
+    ok = await anyio.to_thread.run_sync(
+        context_host, call.io, str(call.settings.executable), call.inputs.name
+    ) == endpoint(call.settings)
     return Result.observed(
         outcome=Outcome.COMPLETE if ok else Outcome.PARTIAL,
         message="Docker state verified" if ok else "Docker state differs",
@@ -99,18 +99,32 @@ async def verify_created(call: ActionCall[Settings, Context], plan: Plan) -> Res
 
 @bounded
 def removal_plan(call: ActionCall[Settings, configuration.RemoveContexts]) -> Plan:
-    return configuration.context_cleanup(call.io, call.inputs, partial(context_host, call.io))
+    return configuration.context_cleanup(
+        call.io,
+        str(call.settings.executable),
+        call.inputs,
+        partial(context_host, call.io, str(call.settings.executable)),
+    )
 
 
 @bounded
 def remove(call: ActionCall[Settings, configuration.RemoveContexts], plan: Plan) -> Result:
-    return configuration.remove_contexts(call.io, plan, partial(context_host, call.io))
+    return configuration.remove_contexts(
+        call.io,
+        str(call.settings.executable),
+        plan,
+        partial(context_host, call.io, str(call.settings.executable)),
+    )
 
 
 async def verify_removed(
     call: ActionCall[Settings, configuration.RemoveContexts], plan: Plan
 ) -> Result:
-    states = await run_sync(lambda: [context_host(call.io, r.identity) for r in plan.resources])
+    states = await anyio.to_thread.run_sync(
+        lambda: [
+            context_host(call.io, str(call.settings.executable), r.identity) for r in plan.resources
+        ]
+    )
     return Result.observed(
         outcome=Outcome.COMPLETE if not any(states) else Outcome.PARTIAL,
         message="Inspected the selected client contexts",

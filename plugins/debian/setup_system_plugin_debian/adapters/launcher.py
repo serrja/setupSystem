@@ -12,19 +12,17 @@ from typing import Protocol, cast
 import anyio
 import typer
 from pydantic import JsonValue
-from setup_system_plugin_linux.authorization import NativeProcess
 
-from setup_system.bootstrap import run_native
-from setup_system.diagnostics import Redactor, present_error, secret_values
-from setup_system.infrastructure.http import download_session
 from setup_system.sdk.access import NativeAction, Permission
 from setup_system.sdk.configuration import PluginSettings
 from setup_system.sdk.paths import using_user_paths
 from setup_system.sdk.plugins import Inputs, Outcome, Plan, Plugin
 from setup_system.sdk.processes import ThreadIO
+from setup_system.standalone import download_session, load_settings, report_failure, run_native
 from setup_system_plugin_debian.adapters import apt
 from setup_system_plugin_debian.adapters.layout import INSTALLED, require_installed_resource
 from setup_system_plugin_debian.cleanup_provider import cleanup_request, run_cleanup
+from setup_system_plugin_debian.configuration.settings import Settings
 from setup_system_plugin_debian.models import PackageRequest
 from setup_system_plugin_debian.providers import proposal
 
@@ -87,7 +85,7 @@ def _launch_verified(io: ThreadIO, request: NativeAction) -> None:
             or request.action_id != package.action
             or package.evidence is not None
             or package.inventory
-            or proposal(io, package) != plan
+            or proposal(io, load_settings(Settings), package) != plan
         ):
             raise ValueError("The package action or its reviewed facts changed")
         apt.apply_packages(io, package.consumer, package.action, plan)
@@ -126,14 +124,19 @@ def execute(path: Path) -> None:
 
         async def run(approved: NativeAction) -> None:
             async with download_session() as downloads:
-                await run_native(lambda io: launch(io, approved), NativeProcess(), downloads)
+                await run_native(lambda io: launch(io, approved), True, downloads)
 
         anyio.run(run, request)
     except Exception as error:
-        secrets = () if request is None else secret_values(request.step.payload)
-        typer.echo(present_error(error, Redactor(secrets)).text, err=True)
+        typer.echo(
+            report_failure(error, None if request is None else request.step.payload).text, err=True
+        )
         raise typer.Exit(1) from None
 
 
-if __name__ == "__main__":
+def main() -> None:
     cli()
+
+
+if __name__ == "__main__":
+    main()

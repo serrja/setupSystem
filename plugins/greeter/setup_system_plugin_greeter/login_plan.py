@@ -10,13 +10,10 @@ import shlex
 import stat
 import subprocess
 from collections.abc import Callable, Mapping
-from importlib.resources import files as package_files
 from pathlib import Path
 
 from setup_system_debian_platform.native import inspect_system
 from setup_system_debian_platform.system_facts import EncryptionState, SystemSnapshot
-from setup_system_desktop_theme.palette import desktop_style, palette
-from setup_system_plugin_linux.files.templates import render_asset
 from setup_system_plugin_linux.posix.account_identity import TargetUser
 
 from setup_system.sdk.processes import ThreadIO
@@ -26,14 +23,6 @@ from .login_files import LoginFiles
 from .models import DesktopFile, DesktopPlan, LoginConsent
 
 XDG_KEYS = ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
-
-
-def greeter_style(root: Path) -> bytes:
-    return render_asset(
-        Path(str(package_files("setup_system_plugin_greeter").joinpath("resources")))
-        / "assets/login/greeter.css",
-        {"auth_screen": desktop_style().auth_screen.tokens(palette())},
-    )
 
 
 def default_target(command: Callable[[list[str]], subprocess.CompletedProcess[str]]) -> str:
@@ -47,7 +36,6 @@ def default_target(command: Callable[[list[str]], subprocess.CompletedProcess[st
 
 def plan_login(
     io: ThreadIO,
-    root: Path,
     store: LoginFiles,
     command: Callable[[list[str]], subprocess.CompletedProcess[str]],
     target: TargetUser,
@@ -112,19 +100,22 @@ def plan_login(
         ).encode()
         + b"\n"
     )
-    bridge_source = (
-        Path(str(package_files("setup_system_plugin_greeter").joinpath("resources")))
-        / "assets/login/login_session.py"
-    ).read_bytes()
-    session_command = shlex.join((str(paths.bridge), str(paths.registry)))
+    session_command = shlex.join(
+        (
+            "/var/lib/setup-system/python/bin/python",
+            "-I",
+            "-B",
+            "-m",
+            "setup_system_plugin_greeter.login_session",
+            str(paths.registry),
+        )
+    )
     greeter_command = shlex.join(
         (
             "/usr/bin/cage",
             "-s",
             "--",
             "/usr/bin/gtkgreet",
-            "-s",
-            str(paths.style),
             "-c",
             session_command,
         )
@@ -139,8 +130,6 @@ def plan_login(
         (paths.config, config, 0o644),
         (paths.unit_dropin, dropin, 0o644),
         (paths.registry / f"{target.uid}.json", registry, 0o644),
-        (paths.bridge, bridge_source, 0o755),
-        (paths.style, greeter_style(root), 0o644),
     )
     files: list[DesktopFile] = []
     for path, content, mode in desired:

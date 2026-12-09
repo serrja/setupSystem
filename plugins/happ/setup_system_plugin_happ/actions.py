@@ -7,24 +7,24 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import anyio
 from setup_system_plugin_linux.files.cleanup import file_removal, remove_file
 from setup_system_plugin_linux.files.publication import FilePublication
 from setup_system_plugin_linux.files.user_storage import inside_home
 
-from setup_system.sdk.access import SecretUnavailableError, read_secret
 from setup_system.sdk.configuration import PluginSettings
+from setup_system.sdk.errors.catalog import SecretUnavailableError
+from setup_system.sdk.errors.choices import UnknownChoiceProviderError
 from setup_system.sdk.paths import application_paths
 from setup_system.sdk.plugins import (
-    ActionServices,
     Inputs,
     Outcome,
     Plan,
     PluginContext,
     Resource,
     Result,
-    run_sync,
 )
-from setup_system_plugin_happ.configuration.defaults import EXECUTABLE
+from setup_system.sdk.plugins.context import require_context
 from setup_system_plugin_happ.enums import PluginAction
 from setup_system_plugin_happ.models import (
     ForgetAll,
@@ -32,7 +32,6 @@ from setup_system_plugin_happ.models import (
     PublicRoute,
     Route,
     Subscription,
-    SubscriptionID,
 )
 
 
@@ -97,45 +96,11 @@ def route_export(action: Route) -> tuple[Path, bytes]:
     return path, prefix + encoded + b"\n"
 
 
-def manual_plan(action_id: str, record: Subscription) -> Plan:
-    handoffs = {
-        PluginAction.IMPORT: (
-            "Open Happ, choose +, and enter the URL from your secret store in the "
-            "subscription dialog."
-        ),
-        PluginAction.UPDATE_SUBSCRIPTION: (
-            "In Happ, open this subscription and choose its refresh action."
-        ),
-        PluginAction.REMOVE_SUBSCRIPTION: (
-            "In Happ, select this subscription and confirm its removal. This also "
-            "removes its routes and cached geofiles."
-        ),
-        PluginAction.RECONNECT: (
-            "In Happ, verify the chosen subscription and route, then confirm "
-            "Reconnect when ready. Remote access may be interrupted."
-        ),
-    }
-    if record.url_handling == "enter-in-happ":
-        handoffs.update(
-            {
-                PluginAction.IMPORT: "Choose + in Happ and enter the URL directly in Happ.",
-                PluginAction.UPDATE_SUBSCRIPTION: (
-                    "Open the subscription in Happ, enter its current URL directly in "
-                    "the native dialog when prompted, and refresh it."
-                ),
-            }
-        )
-    return Plan(
-        outcome=Outcome.NEEDS_USER_ACTION,
-        summary=f"{record.title}. {handoffs[PluginAction(action_id)]}",
-    )
-
-
-async def validate_url(record: Subscription) -> Plan | None:
+async def validate_url(record: Subscription, context: PluginContext | None) -> Plan | None:
     if record.url_reference is None:
         return None
     try:
-        secret = await read_secret("happ", record.url_reference)
+        secret = await require_context(context).read_secret(record.url_reference)
         raw = secret.get_secret_value()
         url = urlsplit(raw)
         valid = (
@@ -161,11 +126,8 @@ async def validate_url(record: Subscription) -> Plan | None:
     return None
 
 
-class PluginActions(ActionServices):
-    executable = str(EXECUTABLE)
-
+class PluginActions:
     def __init__(self, context: PluginContext | None = None) -> None:
-        super().__init__(context)
         self.publication = FilePublication(self.files, lambda path: 0o600, False)
 
     def files(self, action_id: str, settings: PluginSettings, inputs: Inputs) -> dict[Path, bytes]:
@@ -211,7 +173,7 @@ class PluginActions(ActionServices):
             if action_id == PluginAction.FORGET_LOCAL
             else ForgetAll.model_validate(inputs.model_dump()).subscriptions
         )
-        return await run_sync(self.removal, subscriptions)
+        return await anyio.to_thread.run_sync(self.removal, subscriptions)
 
     async def plan_subscription(
         self,
@@ -221,7 +183,7 @@ class PluginActions(ActionServices):
         context: PluginContext | None,
     ) -> Plan:
         record = Subscription.model_validate(inputs.model_dump())
-        blocked = await validate_url(record)
+        blocked = await validate_url(record, context)
         return blocked or await self.publication.plan(action_id, settings, inputs, context)
 
     async def plan_route(
@@ -232,28 +194,13 @@ class PluginActions(ActionServices):
         context: PluginContext | None,
     ) -> Plan:
         route = Route.model_validate(inputs.model_dump())
-        record = await run_sync(read_subscription, route.subscription)
+        record = await anyio.to_thread.run_sync(read_subscription, route.subscription)
         if record.source_type == "provider-json":
             return Plan(
                 outcome=Outcome.BLOCKED,
                 summary="This JSON subscription supplies its routing profile",
             )
         return await self.publication.plan(action_id, settings, inputs, context)
-
-    async def plan_manual(
-        self,
-        action_id: str,
-        settings: PluginSettings,
-        inputs: Inputs,
-        context: PluginContext | None,
-    ) -> Plan:
-        selected = SubscriptionID.model_validate(inputs.model_dump())
-        record = await run_sync(read_subscription, selected.subscription)
-        if action_id in {PluginAction.IMPORT, PluginAction.UPDATE_SUBSCRIPTION}:
-            blocked = await validate_url(record)
-            if blocked:
-                return blocked
-        return manual_plan(action_id, record)
 
     async def choices(
         self,
@@ -263,7 +210,7 @@ class PluginActions(ActionServices):
         context: PluginContext | None = None,
     ) -> list[str] | None:
         if provider != "subscriptions":
-            raise ValueError(f"Unknown Happ choice provider {provider}")
+            raise UnknownChoiceProviderError(provider)
 
         def list_ids() -> list[str] | None:
             directory = root()
@@ -279,7 +226,7 @@ class PluginActions(ActionServices):
                             result.append(read_subscription(entry.name).subscription)
             return sorted(result) or None
 
-        return await run_sync(list_ids)
+        return await anyio.to_thread.run_sync(list_ids)
 
     async def execute_removal(
         self,
@@ -289,7 +236,7 @@ class PluginActions(ActionServices):
         plan: Plan,
         context: PluginContext,
     ) -> Result:
-        return await run_sync(self.remove_records, plan)
+        return await anyio.to_thread.run_sync(self.remove_records, plan)
 
     def remove_records(self, plan: Plan) -> Result:
         done: list[Resource] = []
@@ -315,7 +262,9 @@ class PluginActions(ActionServices):
         inputs: Inputs,
         context: PluginContext | None = None,
     ) -> Result:
-        ok = await run_sync(lambda: all(not os.path.lexists(r.identity) for r in plan.resources))
+        ok = await anyio.to_thread.run_sync(
+            lambda: all(not os.path.lexists(r.identity) for r in plan.resources)
+        )
         return Result.observed(
             outcome=Outcome.COMPLETE if ok else Outcome.PARTIAL,
             message="Inspected the reviewed local records",

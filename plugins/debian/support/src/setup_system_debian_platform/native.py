@@ -3,20 +3,19 @@
 from __future__ import annotations
 
 import tempfile
+from enum import StrEnum
 from pathlib import Path
 
 from pydantic import JsonValue, TypeAdapter
-from setup_system_plugin_linux.posix.system_paths import protected
 
 from setup_system.sdk.processes import ThreadIO
 from setup_system_debian_platform.system_facts import SystemSnapshot
-from setup_system_debian_platform.tool import query, verify_resource
+from setup_system_debian_platform.tool import query
 
-TOOL = Path("/usr/lib/setup-system/libexec/platform")
+TOOL = Path("/var/lib/setup-system/python/bin/setup-system-platform")
 
 INSTALLED = Path("/usr/lib/setup-system")
 NATIVE_PYTHON = Path("/var/lib/setup-system/python/bin/python")
-NATIVE_ANSIBLE = Path("/var/lib/setup-system/python/bin/ansible-playbook")
 
 
 def current_boot_identity(
@@ -31,14 +30,24 @@ def current_target(
     return TypeAdapter(tuple[str, bool]).validate_python(query(io, TOOL, "platform"))
 
 
-def require_installed_resource(io: ThreadIO, source: Path, relative: str) -> None:
-    verify_resource(io, TOOL, source, relative)
+def verify_installed_backend(io: ThreadIO, module_file: Path) -> None:
+    if query(io, TOOL, "verify-backend", str(module_file)) is not True:
+        raise ValueError("The installed backend could not be verified")
 
 
-def run_native_play(
-    io: ThreadIO, plugin: str, recipe: str, values: dict[str, JsonValue], method: str
+class NativeOperation(StrEnum):
+    PACKAGES = "packages"
+    CLEANUP = "cleanup"
+    GREETER = "greeter"
+    PLYMOUTH = "plymouth"
+    REGIONAL = "regional"
+    SNAP = "snap"
+
+
+def run_native_operation(
+    io: ThreadIO, operation: NativeOperation, values: dict[str, JsonValue]
 ) -> None:
-    protected(TOOL, directory=False)
+    io.native_files.protected(TOOL, directory=False)
     payload = TypeAdapter(dict[str, JsonValue]).dump_json(values)
     if len(payload) > 65536:
         raise ValueError("Native request exceeds its limit")
@@ -46,11 +55,16 @@ def run_native_play(
         channel.write(payload)
         channel.seek(0)
         io.command(
-            [str(TOOL), "play", plugin, recipe, method, str(channel.fileno())],
+            [str(TOOL), "apply", operation, str(channel.fileno())],
             pass_fds=(channel.fileno(),),
             foreground=True,
             stdin=0,
             output_fd=1,
+            env={
+                "PATH": "/usr/bin:/bin",
+                "LC_ALL": "C.UTF-8",
+                "SETUP_SYSTEM_ENV_FILE": "/etc/setup-system/runtime.env",
+            },
             check=True,
         )
 

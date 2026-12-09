@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 from setup_system.sdk._validation import Values
-from setup_system.sdk.system.providers import CapabilityRequest
+from setup_system.sdk.models.capability_request import CapabilityRequest
 
 if TYPE_CHECKING:
     from setup_system.sdk.models import Result, StepPlan

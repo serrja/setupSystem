@@ -25,7 +25,8 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
     return PluginDefinition(
         name="Regional settings",
         settings_model=Settings,
-        services=services,
+        choices=services.choices,
+        inspect=services.inspect,
         actions=(
             ActionDefinition(
                 Action(

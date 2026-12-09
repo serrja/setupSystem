@@ -7,9 +7,9 @@ import os
 import pwd
 import re
 import stat
-from importlib.resources import files as package_files
 from pathlib import Path
 
+import anyio
 from pydantic import TypeAdapter
 from setup_system_plugin_linux.files.publication import FilePublication
 from setup_system_plugin_linux.files.user_storage import capture_receipt, inside_home
@@ -17,7 +17,7 @@ from setup_system_plugin_linux.posix.commands import command
 
 from setup_system.sdk.configuration import PluginSettings
 from setup_system.sdk.paths import user_paths
-from setup_system.sdk.plugins import Inputs, Outcome, Plan, PluginContext, Result, run_sync
+from setup_system.sdk.plugins import Inputs, Outcome, Plan, PluginContext, Result
 from setup_system.sdk.processes import ThreadIO
 from setup_system_plugin_docker.configuration.settings import Settings
 from setup_system_plugin_docker.enums import DockerAction, EngineMode
@@ -25,12 +25,6 @@ from setup_system_plugin_docker.models.daemon_mode import DaemonMode as DaemonMo
 from setup_system_plugin_docker.models.selection import Selection as Selection
 from setup_system_plugin_docker.types.context_name import CONTEXT_NAME as CONTEXT_NAME
 
-LAUNCHER_SOURCE = (
-    Path(str(package_files("setup_system_plugin_docker").joinpath("resources")))
-    / "selected_daemon.sh"
-)
-DOCKER = "/usr/bin/docker"
-SYSTEMCTL = "/usr/bin/systemctl"
 ENDPOINT_FORMAT = "{{.Endpoints.docker.Host}}"
 ENGINE_FORMAT = "{{.ID}}"
 OPTIONS_FORMAT = "{{json .SecurityOptions}}"
@@ -38,23 +32,29 @@ OPTIONS_FORMAT = "{{json .SecurityOptions}}"
 
 def endpoint(settings: Settings) -> str:
     return (
-        f"unix:///run/user/{os.getuid()}/docker.sock"
+        f"unix://{settings.rootless_socket}"
         if settings.mode is EngineMode.ROOTLESS
-        else "unix:///var/run/docker.sock"
+        else f"unix://{settings.rootful_socket}"
     )
 
 
 def socket_path(settings: Settings) -> Path:
     return (
-        Path(f"/run/user/{os.getuid()}/docker.sock")
+        settings.rootless_socket
         if settings.mode is EngineMode.ROOTLESS
-        else Path("/run/docker.sock")
+        else settings.rootful_socket
     )
 
 
 def contexts(io: ThreadIO, settings: Settings, query: str) -> list[str] | None:
     _, output = command(
-        io, DOCKER, "context", "ls", "--format", "{{.Name}}\t{{.DockerEndpoint}}", capture=True
+        io,
+        str(settings.executable),
+        "context",
+        "ls",
+        "--format",
+        "{{.Name}}\t{{.DockerEndpoint}}",
+        capture=True,
     )
     accepted = {endpoint(settings), f"unix://{socket_path(settings)}"}
     return [
@@ -112,18 +112,14 @@ class Launcher:
         return FilePublication(self.files, self.mode, False)
 
     def mode(self, path: Path) -> int:
-        return 0o700 if path.name == "setup-system-docker" else 0o600
+        return 0o600
 
     def files(self, action_id: str, settings: PluginSettings, inputs: Inputs) -> dict[Path, bytes]:
         user = user_paths() if self.context is None else self.context.user
         selection = inside_home(user.config_dir / "setup-system/docker/selected-daemon.json")
-        launcher = inside_home(user.home / ".local/bin/setup-system-docker")
-        script = LAUNCHER_SOURCE.read_bytes()
-        if launcher.exists() and capture_receipt(launcher).data != script:
-            raise ValueError(f"Existing launcher requires manual review: {launcher}")
         if selection.exists():
             Selection.model_validate_json(capture_receipt(selection).data)
-        return {selection: self.selection.model_dump_json().encode(), launcher: script}
+        return {selection: self.selection.model_dump_json().encode()}
 
 
 def inspect(
@@ -132,14 +128,16 @@ def inspect(
     context = selection.context or (
         "default" if settings.mode is EngineMode.ROOTFUL else "rootless"
     )
-    if not os.access(DOCKER, os.X_OK):
+    if not os.access(str(settings.executable), os.X_OK):
         return Plan(outcome=Outcome.NEEDS_USER_ACTION, summary="Install the Docker CLI first.")
-    if not os.access("/usr/bin/jq", os.X_OK) or not os.access(SYSTEMCTL, os.X_OK):
-        return Plan(outcome=Outcome.NEEDS_USER_ACTION, summary="Verify systemctl and install jq.")
+    if not os.access(settings.systemctl, os.X_OK):
+        return Plan(
+            outcome=Outcome.NEEDS_USER_ACTION, summary="Verify the configured systemctl executable."
+        )
     flags = ("--user",) if settings.mode is EngineMode.ROOTLESS else ()
     rc, service = command(
         io,
-        SYSTEMCTL,
+        str(settings.systemctl),
         *flags,
         "show",
         "docker.service",
@@ -171,7 +169,7 @@ def inspect(
         )
     rc, selected = command(
         io,
-        DOCKER,
+        str(settings.executable),
         "context",
         "inspect",
         context,
@@ -192,7 +190,7 @@ def inspect(
         )
     rc, data = command(
         io,
-        DOCKER,
+        str(settings.executable),
         "--host",
         host,
         "info",
@@ -227,11 +225,11 @@ def prepare(
     if plan.outcome not in (Outcome.READY, Outcome.NO_CHANGES):
         return plan
     if any(row.permissions != found.mode(Path(row.identity)) for row in plan.resources):
-        return Plan(outcome=Outcome.BLOCKED, summary="Review the existing launcher permissions")
+        return Plan(outcome=Outcome.BLOCKED, summary="Review the Docker selection file permissions")
     selected = found.selection
     return plan.model_copy(
         update={
-            "summary": f"Bind setup-system-docker to {selected.mode} Engine {selected.engine} "
+            "summary": f"Select {selected.mode} Engine {selected.engine} "
             f"using context {selected.context} at {selected.host} (docker.service active)",
             "warnings": ["Commands sent to the rootful socket have root-equivalent power."]
             if settings.mode is EngineMode.ROOTFUL
@@ -260,7 +258,7 @@ async def verify(
     selection: DaemonMode,
     plan: Plan,
 ) -> Result:
-    found = await run_sync(inspect, io, scope, settings, selection)
+    found = await anyio.to_thread.run_sync(inspect, io, scope, settings, selection)
     if isinstance(found, Launcher):
         desired = {
             str(path): hashlib.sha256(content).hexdigest()
@@ -269,5 +267,16 @@ async def verify(
         if desired == {r.identity: r.after for r in plan.resources}:
             return await found.publication.verify(plan, settings, selection)
     return Result(
-        outcome=Outcome.PARTIAL, message="Review the launcher, context and Engine identity"
+        outcome=Outcome.PARTIAL, message="Review the context selection and Engine identity"
     )
+
+
+def reviewed_endpoint(io: ThreadIO, settings: Settings) -> str:
+    selection = inside_home(user_paths().config_dir / "setup-system/docker/selected-daemon.json")
+    if not selection.is_file():
+        raise ValueError("Review and select a local Docker Engine before pruning")
+    approved = Selection.model_validate_json(capture_receipt(selection).data)
+    observed = inspect(io, None, settings, DaemonMode(context=approved.context))
+    if not isinstance(observed, Launcher) or observed.selection != approved:
+        raise ValueError("The reviewed Docker context or Engine identity differs")
+    return approved.host

@@ -26,7 +26,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
     return PluginDefinition(
         name="Zsh",
         settings_model=Settings,
-        services=services,
         actions=(
             ActionDefinition(
                 Action(
@@ -36,8 +35,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     step_key="check",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -51,8 +48,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -66,8 +61,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -82,8 +75,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 PackageSelection,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -108,7 +99,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                 ),
                 Startup,
                 services.plan_startup,
-                services.verify,
             ),
         ),
         capabilities={},

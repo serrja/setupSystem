@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from setup_system_debian_platform.native import run_native_play
+import anyio
+from setup_system_debian_platform.native import NativeOperation, run_native_operation
 
 from setup_system.sdk.configuration import PluginSettings
+from setup_system.sdk.errors.choices import UnknownChoiceProviderError
 from setup_system.sdk.plugins import (
-    ActionServices,
     Inputs,
     LifecycleAction,
     Outcome,
@@ -15,19 +16,21 @@ from setup_system.sdk.plugins import (
     Resource,
     ResourceOwnership,
     Result,
-    run_sync,
 )
+from setup_system.sdk.plugins.context import require_context
 from setup_system.sdk.processes import ThreadIO
 from setup_system_plugin_snap import daemon
 from setup_system_plugin_snap import integration_actions as actions
 from setup_system_plugin_snap.adapters.removal_guard import require_empty
-from setup_system_plugin_snap.catalog import Selection, catalog
-from setup_system_plugin_snap.configuration.defaults import EXECUTABLE
+from setup_system_plugin_snap.catalog import catalog
+from setup_system_plugin_snap.configuration.settings import Settings
 from setup_system_plugin_snap.enums import SnapAction, SnapResource
+from setup_system_plugin_snap.models.selection import Selection
 
 
-class PluginActions(ActionServices):
-    executable = str(EXECUTABLE)
+class PluginActions:
+    def __init__(self, context: PluginContext | None) -> None:
+        self.context = context
 
     async def observe_inventory(
         self,
@@ -52,9 +55,11 @@ class PluginActions(ActionServices):
         inputs: Inputs,
         context: PluginContext | None = None,
     ) -> Plan:
-        if not isinstance(inputs, Selection):
+        if not isinstance(inputs, Selection) or not isinstance(settings, Settings):
             raise ValueError("Select applications from the approved catalog")
-        return await actions.preview(self.io, SnapAction(action), inputs, context)
+        return await actions.preview(
+            require_context(self.context).io, settings, SnapAction(action), inputs, context
+        )
 
     async def observe_apps(
         self,
@@ -63,8 +68,10 @@ class PluginActions(ActionServices):
         inputs: Inputs,
         context: PluginContext | None = None,
     ) -> Result:
+        if not isinstance(settings, Settings):
+            raise ValueError("Expected Snap settings")
         async with daemon.connection() as local:
-            return await actions.readback(self.io, local, plan)
+            return await actions.readback(require_context(self.context).io, settings, local, plan)
 
     async def choices(
         self,
@@ -74,9 +81,13 @@ class PluginActions(ActionServices):
         context: PluginContext | None = None,
     ) -> list[str] | None:
         if provider != "applications":
-            raise ValueError(f"Unknown Snap choice provider {provider}")
+            raise UnknownChoiceProviderError(provider)
+        if not isinstance(settings, Settings):
+            raise ValueError("Expected Snap settings")
         return [
-            k for k, v in catalog().items() if query.casefold() in (k + " " + v.title).casefold()
+            k
+            for k, v in catalog(settings.catalog_entries).items()
+            if query.casefold() in (k + " " + v.title).casefold()
         ] or None
 
     async def inspect(
@@ -116,11 +127,11 @@ class PluginActions(ActionServices):
             result = await self.inspect(settings)
             return Plan(outcome=result.outcome, summary=result.message, resources=result.resources)
         if action_id == LifecycleAction.UNINSTALL and context:
-            proposal = await super().plan(action_id, settings, inputs, context)
+            proposal = await require_context(context).plan_declared(action_id, inputs)
             if any(r.identity == "snapd" and r.before for r in proposal.resources):
-                await run_sync(require_empty)
+                await anyio.to_thread.run_sync(require_empty)
             return proposal
-        return await super().plan(action_id, settings, inputs, context)
+        return await require_context(context).plan_declared(action_id, inputs)
 
 
 def apply_native(
@@ -128,8 +139,8 @@ def apply_native(
 ) -> None:
     if isinstance(inputs, Selection):
         approval = actions.Approval(action=SnapAction(action_id), selection=inputs, plan=plan)
-        run_native_play(
-            io, "snap", "catalog.yml", {"approval": approval.model_dump(mode="json")}, "sudo"
+        run_native_operation(
+            io, NativeOperation.SNAP, {"approval": approval.model_dump(mode="json")}
         )
         return
     raise ValueError("Package operations require their confirmed provider step")

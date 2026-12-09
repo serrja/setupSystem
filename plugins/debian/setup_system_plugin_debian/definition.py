@@ -18,7 +18,7 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
     return PluginDefinition(
         name="Debian",
         settings_model=Settings,
-        services=services,
+        inspect=services.inspect,
         platform=current_platform,
         actions=(),
         capabilities={

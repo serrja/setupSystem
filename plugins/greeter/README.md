@@ -1,10 +1,4 @@
-# 🧩 Greeter
+# Greeter
 
-Greeter is a workstation extension for setupSystem. [Plugin help](setup_system_plugin_greeter/help.md)
-
-
-## 🎨 Desktop theme contract
-
-The `setup-system-desktop-theme` distribution supplies the version 1 palette and geometry used by the greeter, lock screen, editor, shell, panel and terminal. Consumers declare the supported version in their wheel metadata. The library reads packaged TOML locally in the selected plugin environment.
-
-Use `setup_system_desktop_theme.palette.palette()` for a mapping of color names to CSS hex values and `desktop_style()` for validated fonts, panel sizes and authentication screen geometry. Passing a directory reads its explicit TOML files for compatibility. [Palette data](theme/src/setup_system_desktop_theme/palette.toml) · [Style data](theme/src/setup_system_desktop_theme/desktop.toml)
+Installs greetd, gtkgreet and cage and configures a reviewed graphical login. See
+[Plugin help](setup_system_plugin_greeter/help.md) for the controls and recovery path.

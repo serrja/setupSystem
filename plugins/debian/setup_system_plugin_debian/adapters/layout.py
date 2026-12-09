@@ -7,15 +7,13 @@ import re
 import subprocess
 from pathlib import Path
 
-from setup_system_plugin_linux.posix.system_paths import protected
-
 from setup_system.sdk.processes import ThreadIO
 
 PACKAGE = "setup-system"
 INSTALLED = Path("/usr/lib") / PACKAGE
 RUNTIME_STATE = Path("/var/lib/setup-system")
 NATIVE_PYTHON = RUNTIME_STATE / "python/bin/python"
-NATIVE_ANSIBLE = RUNTIME_STATE / "python/bin/ansible-playbook"
+NATIVE_BIN = RUNTIME_STATE / "python/bin"
 GUIDES = Path("/usr/share/doc") / PACKAGE / "docs"
 
 
@@ -53,19 +51,20 @@ def verify_installation(io: ThreadIO, root: Path) -> None:
         raise ValueError("System changes require the installed Debian package")
     owned = _package_paths(io)
     for tree in (root,):
-        protected(tree)
+        io.native_files.protected(tree)
         expected = {p for p in owned if p.is_relative_to(tree)}
         actual = {tree, *tree.rglob("*")}
         if tree not in expected or actual != expected:
             raise ValueError("Program resources differ from the Debian package inventory")
         for entry in actual:
-            protected(entry, directory=entry.is_dir())
-    for directory in (RUNTIME_STATE, RUNTIME_STATE / "python", NATIVE_ANSIBLE.parent):
-        protected(directory)
+            io.native_files.protected(entry, directory=entry.is_dir())
+    for directory in (RUNTIME_STATE, RUNTIME_STATE / "python", NATIVE_BIN):
+        io.native_files.protected(directory)
     source = (root / "runtime/source").read_text().strip()
     if not re.fullmatch(r"[a-f0-9]{40}", source):
         raise ValueError("Invalid installed source identity")
-    protected(NATIVE_ANSIBLE, directory=False)
+    io.native_files.protected(NATIVE_BIN / "setup-system-native", directory=False)
+    io.native_files.protected(NATIVE_BIN / "setup-system-platform", directory=False)
     if not NATIVE_PYTHON.is_file() or not os.access(NATIVE_PYTHON, os.X_OK):
         raise ValueError("The Debian application environment is incomplete")
 
@@ -79,6 +78,17 @@ def require_installed_resource(io: ThreadIO, source: Path, relative: str) -> Non
     ):
         raise ValueError("This helper requires the installed Debian package")
     verify_installation(io, INSTALLED)
-    protected(source, directory=False)
+    io.native_files.protected(source, directory=False)
     if not source.is_file():
         raise ValueError("The installed Debian helper is missing")
+
+
+def verify_backend(io: ThreadIO, module_file: Path) -> None:
+    if not module_file.is_absolute() or not module_file.is_relative_to(
+        RUNTIME_STATE / "python/lib"
+    ):
+        raise ValueError("Expected a module from the package-owned environment")
+    if module_file.resolve(strict=True) != module_file:
+        raise ValueError("The backend module must be a protected regular file")
+    io.native_files.protected(module_file, directory=False)
+    verify_installation(io, INSTALLED)

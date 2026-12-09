@@ -6,6 +6,8 @@ import codecs
 import re
 from collections.abc import Iterable, Mapping, Sequence
 
+from setup_system.diagnostics.terminal_controls import TerminalControls
+
 REDACTED = "[REDACTED]"
 _SECRET_KEY = re.compile(
     r"(?i)(?:passw(?:or)?d|passwd|token|secret|api[-_]?key|authorization|credential|private[-_]?key)"
@@ -22,7 +24,6 @@ _START = (
 _URL_END = re.compile(r"""[\s<>"']""")
 _SECRET_END = re.compile(r"""[\s,;&}\]]""")
 _PEM_END = re.compile(r"-----END (?:[A-Z0-9-]+ )*PRIVATE KEY-----")
-_NORMAL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _URL_BOUND = 16384
 
 
@@ -78,50 +79,11 @@ class StreamSanitizer:
         self.overlap = max(256, max(map(len, known), default=0))
         self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.pending = ""
-        self.control = ""
+        self.terminal = TerminalControls()
         self.state = "text"
 
-    def _controls(self, text: str) -> str:
-        out: list[str] = []
-        pos = 0
-        while pos < len(text):
-            if not self.control:
-                match = _NORMAL.search(text, pos)
-                if match is None:
-                    out.append(text[pos:])
-                    break
-                out.append(text[pos : match.start()])
-                pos = match.start()
-            ch = text[pos]
-            pos += 1
-            if self.control == "escape":
-                self.control = {
-                    "[": "csi",
-                    "]": "string",
-                    "P": "string",
-                    "^": "string",
-                    "_": "string",
-                }.get(ch, "")
-            elif self.control == "csi":
-                if "@" <= ch <= "~":
-                    self.control = ""
-            elif self.control in {"string", "string_escape"}:
-                if ch in "\a\x9c" or (self.control == "string_escape" and ch == "\\"):
-                    self.control = ""
-                else:
-                    self.control = "string_escape" if ch == "\x1b" else "string"
-            elif ch == "\x1b":
-                self.control = "escape"
-            elif ch == "\x9b":
-                self.control = "csi"
-            elif ch in "\x90\x9d\x9e\x9f":
-                self.control = "string"
-            elif ch in "\n\t":
-                out.append(ch)
-        return "".join(out)
-
     def feed(self, chunk: bytes, *, final: bool = False) -> str:
-        self.pending += self._controls(self.decoder.decode(chunk, final=final))
+        self.pending += self.terminal.clean(self.decoder.decode(chunk, final=final))
         out: list[str] = []
         while self.pending:
             if self.state == "text":

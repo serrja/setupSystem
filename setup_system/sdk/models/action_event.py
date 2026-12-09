@@ -4,8 +4,9 @@ from typing import Literal
 
 from pydantic import Field
 
-from setup_system.sdk._validation import Identifier, Inputs
+from setup_system.sdk._validation import Identifier
 from setup_system.sdk.enums import EventLevel, EventPhase, Outcome
+from setup_system.sdk.models.inputs import Inputs
 
 
 class ActionEvent(Inputs):

@@ -23,7 +23,7 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
     return PluginDefinition(
         name="Plymouth",
         settings_model=Settings,
-        services=services,
+        inspect=services.inspect,
         actions=(
             ActionDefinition(
                 Action(

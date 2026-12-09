@@ -1,14 +1,11 @@
+"""One reviewed local document selected for a configuration action."""
+
 from __future__ import annotations
 
-from typing import Literal
-
-from pydantic import Field
-
-from setup_system.sdk.plugins import Inputs
+from setup_system.sdk.plugins import Digest, Inputs
+from setup_system.sdk.types import PathAbs
 
 
 class PolicySource(Inputs):
-    repository: Literal["serrja/baseRules"]
-    document: Literal["docs/engineering.md"]
-    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    path: PathAbs
+    sha256: Digest

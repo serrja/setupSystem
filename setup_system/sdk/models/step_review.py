@@ -4,8 +4,8 @@ from typing import TYPE_CHECKING, Self
 
 from pydantic import Field
 
-from setup_system.sdk._validation import Inputs
 from setup_system.sdk.enums import Outcome
+from setup_system.sdk.models.inputs import Inputs
 
 if TYPE_CHECKING:
     from setup_system.sdk.models.plan import Plan

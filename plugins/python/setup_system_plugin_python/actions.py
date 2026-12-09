@@ -2,40 +2,18 @@
 
 from __future__ import annotations
 
-import shutil
-import sys
 from pathlib import Path
 from typing import ClassVar
 
+import anyio
 from setup_system_toolchain.tools import Toolchain, execute
 
 from setup_system.sdk.configuration import PluginSettings
-from setup_system.sdk.paths import user_paths
-from setup_system.sdk.plugins import PluginContext, run_sync
-from setup_system_plugin_python.configuration.defaults import EXECUTABLE
+from setup_system.sdk.plugins import PluginContext
 from setup_system_plugin_python.configuration.settings import Settings
 
 
-def uv() -> str:
-    binary = shutil.which("uv") or next(
-        (
-            str(p)
-            for p in (
-                user_paths().home / ".local/bin/uv",
-                Path("/usr/local/bin/uv"),
-            )
-            if p.is_file()
-        ),
-        None,
-    )
-    if not binary:
-        raise ValueError("The uv package manager is unavailable")
-    return str(Path(binary).absolute())
-
-
 class PluginActions(Toolchain):
-    executable = str(EXECUTABLE)
-
     binaries: ClassVar[dict[str, str]] = {
         "ruff": "bin/ruff",
         "basedpyright": "bin/basedpyright",
@@ -49,16 +27,16 @@ class PluginActions(Toolchain):
         output = stage / "requirements.lock"
         await execute(
             [
-                uv(),
+                str(options.uv_executable),
                 "--no-config",
                 "--no-cache",
                 "pip",
                 "compile",
                 "--no-build",
                 "--python",
-                sys.executable,
+                str(options.executable),
                 "--default-index",
-                "https://pypi.org/simple",
+                str(options.index_url),
                 "--generate-hashes",
                 "--output-file",
                 str(output),
@@ -67,9 +45,9 @@ class PluginActions(Toolchain):
             stage,
             context,
         )
-        if output.stat().st_size > 16 * 1024 * 1024:
+        if output.stat().st_size > options.lock_max_bytes:
             raise ValueError("Tool release metadata exceeds the limit")
-        return await run_sync(output.read_bytes)
+        return await anyio.to_thread.run_sync(output.read_bytes)
 
     def tool_binaries(self, settings: PluginSettings) -> dict[str, str]:
         return (
@@ -79,20 +57,26 @@ class PluginActions(Toolchain):
         )
 
     async def install_tools(
-        self, stage: Path, folder: Path, lock: bytes, context: PluginContext
+        self,
+        stage: Path,
+        folder: Path,
+        lock: bytes,
+        settings: PluginSettings,
+        context: PluginContext,
     ) -> None:
+        options = Settings.model_validate(settings.model_dump())
         requirements_file = stage / "requirements.txt"
         requirements_file.write_bytes(lock)
         await execute(
             [
-                uv(),
+                str(options.uv_executable),
                 "--no-config",
                 "--no-cache",
                 "venv",
                 "--relocatable",
                 "--no-python-downloads",
                 "--python",
-                sys.executable,
+                str(options.executable),
                 str(folder),
             ],
             stage,
@@ -100,13 +84,15 @@ class PluginActions(Toolchain):
         )
         await execute(
             [
-                uv(),
+                str(options.uv_executable),
                 "--no-config",
                 "--no-cache",
                 "pip",
                 "install",
                 "--no-build",
                 "--require-hashes",
+                "--default-index",
+                str(options.index_url),
                 "--python",
                 str(folder / "bin/python"),
                 "-r",

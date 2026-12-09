@@ -12,22 +12,16 @@ from setup_system.sdk.plugins import (
     PluginContext,
     PluginDefinition,
     Requirement,
-    local_action,
 )
 from setup_system.sdk.system import PackageSelection
-from setup_system_plugin_gh import actions as handlers
-from setup_system_plugin_gh.actions import Account, PluginActions, SignIn
 from setup_system_plugin_gh.configuration.settings import Settings
-from setup_system_plugin_gh.enums import AccountAction
 
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
     """Bind action services to the current extension context."""
-    services = PluginActions(context)
     return PluginDefinition(
         name="GitHub CLI",
         settings_model=Settings,
-        services=services,
         actions=(
             ActionDefinition(
                 Action(
@@ -37,57 +31,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     step_key="check",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
-            ),
-            local_action(
-                Action(
-                    id=AccountAction.STATUS,
-                    label="Account status",
-                    mode=ActionMode.READ_ONLY,
-                    step_key="status",
-                    page="accounts",
-                    permissions=[Permission.ACCOUNT_STATUS],
-                ),
-                Settings,
-                Account,
-                handlers.status_plan,
-            ),
-            local_action(
-                Action(
-                    id=AccountAction.LOGIN,
-                    label="Sign in",
-                    mode=ActionMode.MUTATION,
-                    step_key="login",
-                    page="accounts",
-                    target="login",
-                    permissions=[Permission.ACCOUNT_STATUS, Permission.NATIVE_TERMINAL],
-                    description=(
-                        "Open the official client in a separate terminal and verify the "
-                        "selected sign-in."
-                    ),
-                ),
-                Settings,
-                SignIn,
-                handlers.login_plan,
-                handlers.verify_login,
-                handlers.login,
-            ),
-            local_action(
-                Action(
-                    id=AccountAction.LOGOUT,
-                    label="Sign out",
-                    mode=ActionMode.MUTATION,
-                    step_key="logout",
-                    page="accounts",
-                    target="logout",
-                    permissions=[Permission.ACCOUNT_STATUS],
-                ),
-                Settings,
-                Account,
-                handlers.logout_plan,
-                handlers.verify_logout,
-                handlers.logout,
             ),
             ActionDefinition(
                 Action(
@@ -101,8 +44,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -116,8 +57,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -132,8 +71,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 PackageSelection,
-                services.plan,
-                services.verify,
             ),
         ),
         capabilities={},

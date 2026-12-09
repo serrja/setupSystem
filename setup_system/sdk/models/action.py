@@ -4,9 +4,10 @@ from typing import Literal
 
 from pydantic import Field
 
-from setup_system.sdk._permissions import Permission
-from setup_system.sdk._validation import ActionId, Identifier, Inputs
+from setup_system.sdk._validation import ActionId, Identifier
 from setup_system.sdk.enums import ActionMode
+from setup_system.sdk.enums.permission import Permission
+from setup_system.sdk.models.inputs import Inputs
 from setup_system.sdk.models.requirement import Requirement
 
 

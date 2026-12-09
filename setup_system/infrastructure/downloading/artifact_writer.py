@@ -17,6 +17,7 @@ from setup_system.errors.catalog import (
     ERROR_DOWNLOAD_CHECKSUM_MISMATCH,
     ERROR_DOWNLOAD_FAILED,
 )
+from setup_system.infrastructure.owned_task import run_owned
 from setup_system.models.download_request import DownloadRequest
 from setup_system.models.downloaded_wheel import DownloadedWheel
 from setup_system.sdk.errors import SetupError
@@ -44,9 +45,16 @@ class ArtifactWriter:
             with suppress(FileNotFoundError):
                 await aiofiles.os.rmdir(artifact.path.parent)
 
-        await _finish_file_call(remove())
+        await run_owned(remove(), cancel_operation=False)
 
     async def store(
+        self, request: DownloadRequest, chunks: AsyncIterator[bytes]
+    ) -> DownloadedWheel:
+        return await run_owned(
+            self._store(request, chunks), cancel_operation=True, discard_result=self.discard
+        )
+
+    async def _store(
         self, request: DownloadRequest, chunks: AsyncIterator[bytes]
     ) -> DownloadedWheel:
         folder = self.root / f"wheel-{uuid4().hex}"
@@ -56,6 +64,7 @@ class ArtifactWriter:
         size = 0
         owned = False
         complete = False
+        failure: BaseException | None = None
 
         async def create() -> None:
             nonlocal owned
@@ -88,9 +97,17 @@ class ArtifactWriter:
             result = DownloadedWheel(path=final, sha256=actual, size_bytes=size)
             complete = True
             return result
+        except BaseException as error:
+            failure = error
+            raise
         finally:
             if owned and not complete:
-                for file in (partial, final):
-                    with suppress(FileNotFoundError):
-                        await aiofiles.os.unlink(file)
-                await aiofiles.os.rmdir(folder)
+                try:
+                    for file in (partial, final):
+                        with suppress(FileNotFoundError):
+                            await aiofiles.os.unlink(file)
+                    await aiofiles.os.rmdir(folder)
+                except OSError:
+                    if failure is None:
+                        raise
+                    failure.add_note("Could not remove the temporary wheel directory.")

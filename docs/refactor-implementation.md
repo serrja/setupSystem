@@ -47,19 +47,19 @@ The application supplies the runner to extension handlers. `env={}` starts with 
 ## Settings and editors
 
 ```dotenv
-SETUP_SYSTEM_PLUGIN_CHATGPT_EXECUTABLE=/usr/bin/chatgpt
+SETUP_SYSTEM_PLUGIN_CHATGPT_ENABLED=true
 SETUP_SYSTEM_PLUGIN_CHATGPT_TIMEOUT_SECONDS=45
 SETUP_SYSTEM_DOWNLOAD_TIMEOUT_SECONDS=60
 SETUP_SYSTEM_PACKAGE_UV_VERSION_SPECIFIER="==0.12.15"
 ```
 
-An explicit override takes precedence over process environment, the selected dotenv file, saved TOML and defaults. The settings editor identifies environment overrides and permits saving a value for later use. Explicit reset is available for damaged settings.
+Explicit action overrides take precedence over process environment and the selected dotenv document. The settings editor shows environment overrides, checks the document revision before saving, and can remove this extension’s keys after confirmation.
 
 Field specifications come from Pydantic field metadata. Editors handle text, absolute paths, numbers, booleans, enum and literal values, optional values, nested records, lists, and the secret-reference field. The model validates submitted values. Choice providers use opaque identifiers and return `None` for no matches. The UI shows successive pages of the received suggestions and retains the prior selection.
 
 ## Follow an operation
 
-Selecting **ChatGPT → Check ChatGPT → Preview** builds an `ActionRequest`. The runtime loads effective settings and binds the plugin with the current platform context. The handler checks the configured executable. A model or provider failure becomes a redacted report in a keyboard-scrollable modal.
+Selecting **ChatGPT → Install → Preview** builds an `ActionRequest`. The runtime loads settings, resolves the declared package capability, and asks the selected provider for a typed package plan. The provider verifies source policy, versions and package digests. A model or provider failure becomes a redacted report in a keyboard-scrollable modal.
 
 A confirmed mutation rechecks settings, eligibility and the reviewed plan. An APT step delegates to the selected provider and checks the package closure again at the native authorization boundary. The runtime keeps the operation alive during navigation. Cancellation is available for eligible work and may leave partial system changes.
 

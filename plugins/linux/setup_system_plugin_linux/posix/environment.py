@@ -7,12 +7,14 @@ import pwd
 import stat
 from pathlib import Path
 
+from setup_system.sdk.paths import user_paths
+
 
 def session_environment(fields: tuple[str, ...]) -> dict[str, str]:
     snapshot = dict(os.environ)
     uid = os.getuid()
     account = pwd.getpwuid(uid)
-    if Path.home().resolve() != Path(account.pw_dir).resolve():
+    if os.geteuid() != uid or user_paths().home.resolve() != Path(account.pw_dir).resolve():
         raise PermissionError("The session environment does not match the invoking user")
     environment = {
         key: snapshot[key] for key in ("DISPLAY", "WAYLAND_DISPLAY", *fields) if key in snapshot

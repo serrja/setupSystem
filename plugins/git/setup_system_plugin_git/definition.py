@@ -16,7 +16,6 @@ from setup_system.sdk.plugins import (
 )
 from setup_system.sdk.system import PackageSelection
 from setup_system_plugin_git import actions as handlers
-from setup_system_plugin_git.actions import PluginActions
 from setup_system_plugin_git.configuration.settings import Settings
 from setup_system_plugin_git.enums import GitAction
 from setup_system_plugin_git.identities import Identity, ImportIdentity, Style, UseIdentity
@@ -27,11 +26,9 @@ from setup_system_plugin_git.models import CleanupKeys
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
     """Bind action services to the current extension context."""
-    services = PluginActions(context)
     return PluginDefinition(
         name="Git",
         settings_model=Settings,
-        services=services,
         actions=(
             ActionDefinition(
                 Action(
@@ -41,8 +38,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     step_key="check",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             local_action(
                 Action(
@@ -87,8 +82,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -102,8 +95,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 Inputs,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -118,8 +109,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.packages",
                 ),
                 PackageSelection,
-                services.plan,
-                services.verify,
             ),
             local_action(
                 Action(

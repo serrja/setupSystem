@@ -21,11 +21,11 @@ from setup_system.sdk.access import AuthorizationChallenge
 from setup_system.sdk.application import ApplicationAPI, OperationStatus, PluginInfo
 from setup_system.sdk.models.error_report import ErrorReport
 from setup_system.ui.bindings import ADD_EXTENSION, APP_BINDINGS, CANCEL_OPERATION
+from setup_system.ui.choice_results import ChoicePolicy
 from setup_system.ui.commands import Command
 from setup_system.ui.error_dialog import ErrorDialog
 from setup_system.ui.plugin_dialogs import Confirm, Prompt, SecretPrompt
 from setup_system.ui.plugin_page import PluginPage
-from setup_system.ui.terminal import Terminal
 
 
 class SetupApp(App[None]):
@@ -34,13 +34,13 @@ class SetupApp(App[None]):
     cancel_available = reactive(False)
     connecting = reactive(False)
 
-    def __init__(self, api: ApplicationAPI, *, clear_on_exit: bool) -> None:
+    def __init__(self, api: ApplicationAPI, *, choices: ChoicePolicy) -> None:
         super().__init__()
         self.api = api
+        self.choice_policy = choices
         self.entries: dict[str, PluginInfo] = {}
         self.installing = False
-        self.clear_on_exit = clear_on_exit
-        self.terminal = Terminal()
+        self.authorization_response: asyncio.Future[SecretStr | None] | None = None
         self.reports: deque[ErrorReport] = deque()
         self.error_open = False
         self.commands = {
@@ -95,7 +95,7 @@ class SetupApp(App[None]):
             info = self.entries[key]
             target = self.query_one("#extension", Vertical)
             await target.remove_children()
-            await target.mount(PluginPage(self.api, info))
+            await target.mount(PluginPage(self.api, info, self.choice_policy))
         except Exception as error:
             self.failure(error)
 
@@ -143,6 +143,7 @@ class SetupApp(App[None]):
 
     async def authorize(self, challenge: AuthorizationChallenge) -> SecretBytes | None:
         response: asyncio.Future[SecretStr | None] = asyncio.get_running_loop().create_future()
+        self.authorization_response = response
         dialog = SecretPrompt(challenge.prompt)
 
         def answered(value: SecretStr | None) -> None:
@@ -154,7 +155,8 @@ class SetupApp(App[None]):
             secret = await response
             return None if secret is None else SecretBytes(secret.get_secret_value().encode())
         finally:
-            if dialog.is_active:
+            self.authorization_response = None
+            if self.is_running and dialog.is_active:
                 dialog.action_cancel()
 
     @work(group="operation")
@@ -246,8 +248,12 @@ class SetupApp(App[None]):
         except Exception as error:
             self.failure(error)
             return
-        if self.clear_on_exit:
-            self.terminal.clear()
+        self.close_interface()
+
+    def close_interface(self) -> None:
+        pending = self.authorization_response
+        if pending is not None and not pending.done():
+            pending.set_result(None)
         self.exit()
 
     @on(Button.Pressed, "#add")

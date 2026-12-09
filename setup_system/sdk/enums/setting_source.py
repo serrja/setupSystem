@@ -6,7 +6,5 @@ from enum import StrEnum
 
 
 class SettingSource(StrEnum):
-    DEFAULT = "default"
-    SAVED = "saved"
+    DOTENV = "dotenv"
     ENVIRONMENT = "env"
-    OVERRIDE = "override"

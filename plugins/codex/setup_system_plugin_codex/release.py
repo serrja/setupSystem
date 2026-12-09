@@ -15,7 +15,6 @@ from setup_system_plugin_linux.files.file_publication import observe
 from setup_system_plugin_linux.files.managed_files import apply_files
 from setup_system_plugin_linux.files.user_storage import inside_home
 
-from setup_system.sdk.paths import user_paths
 from setup_system.sdk.plugins import (
     FileResourceKind,
     LifecycleAction,
@@ -26,46 +25,51 @@ from setup_system.sdk.plugins import (
     Result,
 )
 from setup_system.sdk.processes import ThreadIO
-from setup_system.sdk.system import DownloadPolicy, GithubRelease
-from setup_system_plugin_codex.configuration.defaults import GITHUB_RELEASE_HOSTS
+from setup_system.sdk.system import DownloadPolicy
+from setup_system_plugin_codex.configuration.settings import Settings
 from setup_system_plugin_codex.models.artifact import Artifact as Artifact
 
 REPOSITORY = "https://github.com/openai/codex"
 
 
-def binary() -> Path:
-    return inside_home(user_paths().home / ".local/bin/codex")
+def binary(settings: Settings) -> Path:
+    return inside_home(settings.executable)
 
 
 def resolve(
     io: ThreadIO,
+    settings: Settings,
 ) -> Artifact:
     arch = platform.machine()
     if platform.system() != "Linux" or arch not in {"aarch64", "x86_64"}:
         raise ValueError("No reviewed official CLI release for this platform")
     metadata = io.download(
-        "https://api.github.com/repos/openai/codex/releases/latest",
+        str(settings.release_api),
         DownloadPolicy(
-            allowed_hosts=frozenset({"api.github.com"}),
-            max_bytes=2 * 1024 * 1024,
-            timeout=15,
+            allowed_hosts=settings.release_hosts,
+            max_bytes=settings.release_metadata_max_bytes,
+            timeout=settings.release_download_timeout,
             follow_redirects=False,
         ),
     )
-    release = GithubRelease.model_validate_json(metadata)
+    release = io.release_info(metadata, "openai/codex")
     match = re.fullmatch(r"rust-v([0-9]+\.[0-9]+\.[0-9]+)", release.tag_name)
     if not match or release.prerelease or release.draft or not release.published_at:
         raise ValueError("No compatible stable Codex release")
     name = f"codex-{arch}-unknown-linux-musl"
 
     def asset(suffix: str) -> tuple[str, str]:
-        return release.asset("openai/codex", name + "." + suffix)
+        return release.asset(name + "." + suffix)
 
     url, digest = asset("tar.gz")
     evidence_url, evidence_digest = asset("sigstore")
     evidence = io.download(
         evidence_url,
-        DownloadPolicy(allowed_hosts=GITHUB_RELEASE_HOSTS, max_bytes=64 * 1024, timeout=15),
+        DownloadPolicy(
+            allowed_hosts=settings.release_hosts,
+            max_bytes=settings.release_evidence_max_bytes,
+            timeout=settings.release_download_timeout,
+        ),
     )
     if hashlib.sha256(evidence).hexdigest() != evidence_digest:
         raise ValueError("Published binary digest evidence changed")
@@ -86,8 +90,8 @@ def resolve(
     )
 
 
-def plan(action: str, artifact: Artifact) -> Plan:
-    path = binary()
+def plan(settings: Settings, action: str, artifact: Artifact) -> Plan:
+    path = binary(settings)
     state = observe(path)
     before = state.sha256 if state else None
     if before and before != artifact.binary_sha256 and action != LifecycleAction.UPDATE:
@@ -116,13 +120,17 @@ def plan(action: str, artifact: Artifact) -> Plan:
     )
 
 
-def install(io: ThreadIO, action: str, reviewed: Plan) -> Result:
-    artifact = resolve(io)
-    if plan(action, artifact) != reviewed:
+def install(io: ThreadIO, settings: Settings, action: str, reviewed: Plan) -> Result:
+    artifact = resolve(io, settings)
+    if plan(settings, action, artifact) != reviewed:
         return Result(outcome=Outcome.BLOCKED, message="CLI release or installed binary changed")
     archive = io.download(
         artifact.url,
-        DownloadPolicy(allowed_hosts=GITHUB_RELEASE_HOSTS, max_bytes=192 * 1024 * 1024, timeout=30),
+        DownloadPolicy(
+            allowed_hosts=settings.release_hosts,
+            max_bytes=settings.release_archive_max_bytes,
+            timeout=settings.release_download_timeout,
+        ),
     )
     if hashlib.sha256(archive).hexdigest() != artifact.sha256:
         raise ValueError("Codex archive checksum differs")
@@ -132,7 +140,7 @@ def install(io: ThreadIO, action: str, reviewed: Plan) -> Result:
             row is None
             or row.name != artifact.member
             or not row.isfile()
-            or row.size > 512 * 1024 * 1024
+            or row.size > settings.release_binary_max_bytes
         ):
             raise ValueError("Unexpected official CLI archive member")
         stream = tar.extractfile(row)
@@ -144,7 +152,7 @@ def install(io: ThreadIO, action: str, reviewed: Plan) -> Result:
             raise ValueError("Unexpected additional archive payload")
     if hashlib.sha256(content).hexdigest() != artifact.binary_sha256:
         raise ValueError("Codex binary checksum differs from the published release")
-    path = binary()
+    path = binary(settings)
     (approved_binary,) = reviewed.resources
     apply_files({path: content}, modes={path: 0o700}, expected={path: approved_binary.before})
     return Result(

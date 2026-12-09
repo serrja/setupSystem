@@ -7,7 +7,6 @@ from .model import Model
 from .page import Page
 from .policy_source import PolicySource
 from .project import Project
-from .sign_in import SignIn
 
 __all__ = (
     "Artifact",
@@ -17,5 +16,4 @@ __all__ = (
     "Page",
     "PolicySource",
     "Project",
-    "SignIn",
 )

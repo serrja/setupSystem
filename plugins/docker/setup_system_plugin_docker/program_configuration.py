@@ -41,11 +41,14 @@ def daemon_file(inputs: Daemon) -> tuple[Path, bytes]:
 
 
 def context_cleanup(
-    io: ThreadIO, selection: RemoveContexts, inspect_host: Callable[[str], str | None]
+    io: ThreadIO,
+    executable: str,
+    selection: RemoveContexts,
+    inspect_host: Callable[[str], str | None],
 ) -> Plan:
     if len(set(selection.names)) != len(selection.names):
         raise ValueError("Select distinct client contexts")
-    _, current = command(io, "/usr/bin/docker", "context", "show", capture=True)
+    _, current = command(io, executable, "context", "show", capture=True)
     rows = []
     for name in sorted(selection.names):
         if name in {current.strip(), "default"}:
@@ -68,13 +71,15 @@ def context_cleanup(
     )
 
 
-def remove_contexts(io: ThreadIO, plan: Plan, inspect_host: Callable[[str], str | None]) -> Result:
+def remove_contexts(
+    io: ThreadIO, executable: str, plan: Plan, inspect_host: Callable[[str], str | None]
+) -> Result:
     done: list[Resource] = []
     for r in plan.resources:
         current = inspect_host(r.identity)
         if current != r.before:
             return Result(outcome=Outcome.PARTIAL, message="Docker context changed", resources=done)
-        rc, _ = command(io, "/usr/bin/docker", "context", "rm", r.identity)
+        rc, _ = command(io, executable, "context", "rm", r.identity)
         if rc or inspect_host(r.identity) is not None:
             return Result(
                 outcome=Outcome.PARTIAL, message="Check the remaining contexts", resources=done

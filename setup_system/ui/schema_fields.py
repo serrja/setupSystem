@@ -8,10 +8,11 @@ from textual.containers import Vertical
 from textual.message import Message
 from textual.widgets import Input, Select, SelectionList, Switch
 
-from setup_system.sdk.enums.editor_kind import EditorKind
 from setup_system.sdk.models.field_spec import FieldSpec
 from setup_system.sdk.plugins import Values
+from setup_system.ui.choice_results import ChoicePolicy
 from setup_system.ui.form_fields import Choices, SaveSecret, ValueEditor
+from setup_system.ui.form_fields import editor as make_editor
 
 
 class SchemaForm(Vertical):
@@ -28,6 +29,7 @@ class SchemaForm(Vertical):
         self,
         schema: FieldSpec,
         values: Values,
+        policy: ChoicePolicy,
         choices: Choices | None = None,
         *,
         saved: Values | None = None,
@@ -38,7 +40,7 @@ class SchemaForm(Vertical):
         model = schema
         self.required = model.required
         self.fields = [
-            ValueEditor(key, spec, values.get(key, spec.default), choices, save_secret)
+            make_editor(key, spec, values.get(key, spec.default), policy, choices, save_secret)
             for key, spec in sorted(model.properties.items(), key=lambda pair: pair[1].order)
         ]
 
@@ -52,19 +54,9 @@ class SchemaForm(Vertical):
     @on(SelectionList.SelectedChanged)
     def update_conditions(self) -> None:
         self.post_message(self.Edited(self))
-        current = {
-            f.key: f.value()
-            for f in self.fields
-            if isinstance(f.control, (Input, Select, Switch))
-            and f.spec.type not in (EditorKind.INTEGER, EditorKind.NUMBER)
-        }
+        current = {field.key: field.value() for field in self.fields if field.supplies_dependency}
         for field in self.fields:
-            dependencies = field.spec.ui.depends_on
-            if dependencies and field.spec.ui.choice_provider:
-                context = {k: current.get(k) for k in dependencies if isinstance(k, str)}
-                if context != field.choice_dependencies:
-                    field.choice_dependencies = context
-                    field.refresh_choices("")
+            field.update_dependencies(current)
             for key, attribute in (("visible_when", "display"), ("enabled_when", "disabled")):
                 conditions = (
                     field.spec.ui.visible_when

@@ -8,7 +8,6 @@ __pycache__/
 dist/
 # Legacy local material is not part of the portable installer.
 terminal/
-!plugins/foot/terminal/
 git/config
 
 .aws
@@ -21,3 +20,7 @@ git/config
 coverage/
 /core.[0-9]*
 .vscode/
+
+.env
+.env.*
+!.env.example

@@ -13,5 +13,3 @@ class DesktopPaths(Inputs):
     vendor_unit: Path = Path("/usr/lib/systemd/system/greetd.service")
     display_manager: Path = Path("/etc/systemd/system/display-manager.service")
     registry: Path = Path("/etc/setup-system/login-users")
-    bridge: Path = Path("/usr/local/libexec/setup-system/login-session")
-    style: Path = Path("/usr/local/share/setup-system/login/greeter.css")

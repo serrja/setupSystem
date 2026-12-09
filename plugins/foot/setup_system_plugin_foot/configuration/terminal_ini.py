@@ -1,33 +1,20 @@
-"""Generate Foot's native INI from its terminal settings and desktop palette."""
+"""Generate Foot's native INI from validated terminal preferences."""
 
 from __future__ import annotations
 
 from configparser import ConfigParser
 from io import StringIO
 
-from setup_system_desktop_theme.palette import desktop_style, palette
-from setup_system_plugin_foot.configuration.defaults import WINDOW_PADDING
-
-_REGULAR = ("surface1", "red", "green", "yellow", "green", "mauve", "teal", "subtext1")
-_BRIGHT = ("surface2", "red", "green", "yellow", "green", "mauve", "teal", "subtext0")
+from setup_system_plugin_foot.configuration.settings import Settings
 
 
-def terminal_ini(font_size: int) -> bytes:
-    style = desktop_style()
-    colors = palette()
+def terminal_ini(settings: Settings) -> bytes:
     config = ConfigParser(interpolation=None)
     config["main"] = {
-        "font": (
-            f"{style.fonts.family}:size={font_size},{style.fonts.emoji_fallback}:size={font_size}"
-        ),
-        "pad": WINDOW_PADDING,
+        "font": f"{settings.font}:size={settings.font_size}",
+        "pad": f"{settings.horizontal_padding}x{settings.vertical_padding}",
     }
-    config["colors"] = {
-        "background": colors["base"][1:],
-        "foreground": colors["text"][1:],
-        **{f"regular{index}": colors[name][1:] for index, name in enumerate(_REGULAR)},
-        **{f"bright{index}": colors[name][1:] for index, name in enumerate(_BRIGHT)},
-    }
+    config["colors"] = {"background": settings.background, "foreground": settings.foreground}
     with StringIO() as output:
         config.write(output, space_around_delimiters=False)
         return output.getvalue().encode()

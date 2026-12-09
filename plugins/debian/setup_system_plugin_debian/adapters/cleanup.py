@@ -12,11 +12,10 @@ from pathlib import Path
 
 import anyio
 from pydantic import TypeAdapter
-from setup_system_plugin_linux.authorization import NativeProcess
 
-from setup_system.bootstrap import run_native
 from setup_system.sdk.plugins import CancellationPolicy
 from setup_system.sdk.processes import ThreadIO
+from setup_system.standalone import run_native
 from setup_system_plugin_debian.adapters.layout import INSTALLED, verify_installation
 from setup_system_plugin_debian.adapters.platform import current_target
 from setup_system_plugin_debian.configuration.cleanup_catalog import CLEANUP_CATALOG
@@ -189,6 +188,4 @@ if __name__ == "__main__":
     data = sys.stdin.buffer.read(32769)
     if len(data) > 32768:
         sys.exit(2)
-    anyio.run(
-        run_native, lambda io: apply(io, Confirmation.model_validate_json(data)), NativeProcess()
-    )
+    anyio.run(run_native, lambda io: apply(io, Confirmation.model_validate_json(data)), True)

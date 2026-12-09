@@ -11,7 +11,7 @@ from textual.message import Message
 from textual.reactive import reactive
 from textual.widgets import Button, Select, Static
 
-from setup_system.diagnostics import Redactor, present_error
+from setup_system.diagnostics import Redactor, present_error, secret_values
 from setup_system.sdk.application import (
     ActionRequest,
     ApplicationAPI,
@@ -22,6 +22,7 @@ from setup_system.sdk.application import (
 from setup_system.sdk.models.error_report import ErrorReport
 from setup_system.sdk.models.field_spec import FieldSpec
 from setup_system.sdk.plugins import ActionMode, Outcome, Values
+from setup_system.ui.choice_results import ChoicePolicy
 from setup_system.ui.form_fields import ValueEditor
 from setup_system.ui.help import Help
 from setup_system.ui.plugin_dialogs import Confirm, Notice
@@ -46,9 +47,10 @@ class PluginPage(VerticalScroll):
     dirty = reactive(False)
     busy = reactive(False)
 
-    def __init__(self, api: ApplicationAPI, info: PluginInfo) -> None:
+    def __init__(self, api: ApplicationAPI, info: PluginInfo, choices: ChoicePolicy) -> None:
         super().__init__()
         self.api = api
+        self.choice_policy = choices
         self.info = info
         self.configuration: PluginConfiguration | None = None
         self.action_id: str | None = None
@@ -57,9 +59,11 @@ class PluginPage(VerticalScroll):
     def compose(self) -> ComposeResult:
         yield Static(f"{self.info.name} {self.info.version}", markup=False)
         yield Static("Loading configuration…", id="plugin-status", markup=False)
+        yield Static("", id="effective-environment", markup=False)
         with Horizontal(classes="form-buttons"):
             yield Button("Help", id="plugin-help")
-            yield Button("Inspect", id="inspect", disabled=True)
+            if self.info.inspect_available:
+                yield Button("Inspect", id="inspect", disabled=True)
             yield Button("Save settings", id="save", disabled=True)
             yield Button("Reset settings", id="reset")
         yield Vertical(id="settings-form")
@@ -103,11 +107,19 @@ class PluginPage(VerticalScroll):
             if profile.environment:
                 status += " · Environment overrides " + ", ".join(sorted(profile.environment))
             self.query_one("#plugin-status", Static).update(status)
+            self.query_one("#reset", Button).disabled = (
+                profile.revision is None or not profile.saved
+            )
             self.ready = profile.error is None and profile.effective.get("enabled") is True
-            data = {
-                **{k: v for k, v in profile.effective.items() if k not in profile.environment},
-                **profile.saved,
-            }
+            overrides = [
+                f"{key} = {profile.effective[key]!s} (process environment)"
+                for key in sorted(profile.environment)
+                if key in profile.effective
+            ]
+            self.query_one("#effective-environment", Static).update(
+                Redactor(secret_values(profile.effective)).clean("\n".join(overrides))
+            )
+            data = {**profile.effective, **profile.saved}
             settings = self._form(profile.schema_fields, data, saved=profile.saved)
             parent = self.query_one("#settings-form", Vertical)
             await parent.remove_children()
@@ -124,6 +136,7 @@ class PluginPage(VerticalScroll):
         return SchemaForm(
             schema,
             values,
+            self.choice_policy,
             self.choices,
             saved=saved,
             save_secret=partial(self.api.set_secret, self.info.plugin_id),
@@ -153,7 +166,9 @@ class PluginPage(VerticalScroll):
 
     def _buttons(self) -> None:
         for button in self.query("#save").results(Button):
-            button.disabled = not (self.dirty and not self.busy)
+            button.disabled = not (
+                self.dirty and not self.busy and self.configuration and self.configuration.revision
+            )
         for button in self.query("#inspect").results(Button):
             button.disabled = not (self.ready and not self.busy)
         for button in self.query("#preview").results(Button):
@@ -229,17 +244,21 @@ class PluginPage(VerticalScroll):
     @work(exclusive=True, group="reset")
     async def reset(self) -> None:
         if await self.app.push_screen_wait(
-            Confirm("Replace the saved settings with defaults?", "Reset settings")
+            Confirm(
+                "Remove this extension settings from the selected dotenv document?",
+                "Reset settings",
+            )
         ):
             self.persist(None)
 
     @work(group="save")
     async def persist(self, values: Values | None) -> None:
-        if self.busy:
+        if self.busy or self.configuration is None or self.configuration.revision is None:
             return
+        revision = self.configuration.revision
         self.busy = True
         try:
-            profile = await self.api.save(self.info.plugin_id, values)
+            profile = await self.api.save(self.info.plugin_id, values, revision)
             if self.is_attached:
                 self.load(saved=profile)
                 self.post_message(self.ConfigurationSaved())
@@ -268,10 +287,7 @@ class PluginPage(VerticalScroll):
             if not self.is_attached or self.action_id != action_id:
                 return
             plan = preview.plan
-            approval = plan.outcome is Outcome.READY and action.mode not in {
-                ActionMode.READ_ONLY,
-                ActionMode.MANUAL,
-            }
+            approval = plan.outcome is Outcome.READY and action.mode is not ActionMode.READ_ONLY
             lines = [
                 plan.summary,
                 *plan.warnings,

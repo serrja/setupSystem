@@ -19,11 +19,12 @@ from setup_system_plugin_cleanup.models import Candidates, PurgeCandidates
 
 def definition(context: PluginContext | None = None) -> PluginDefinition:
     """Bind action services to the current extension context."""
-    services = PluginActions(context)
+    services = PluginActions()
     return PluginDefinition(
         name="Cleanup",
         settings_model=Settings,
-        services=services,
+        choices=services.choices,
+        inspect=services.inspect,
         actions=(
             ActionDefinition(
                 Action(
@@ -37,8 +38,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.package-cleanup",
                 ),
                 Candidates,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -52,8 +51,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.package-cleanup",
                 ),
                 PurgeCandidates,
-                services.plan,
-                services.verify,
             ),
             ActionDefinition(
                 Action(
@@ -67,8 +64,6 @@ def definition(context: PluginContext | None = None) -> PluginDefinition:
                     delegate="system.package-cleanup",
                 ),
                 Candidates,
-                services.plan,
-                services.verify,
             ),
         ),
         capabilities={},

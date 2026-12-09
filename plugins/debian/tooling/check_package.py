@@ -81,19 +81,23 @@ def check(archive: Path) -> None:
                 "-I",
                 "-B",
                 "-c",
-                "from setup_system.infrastructure.discovery import discover_plugins; "
-                "from setup_system.runtime import Registry; "
+                "from setup_system.infrastructure.discovery import discover_plugins, load_factory; "
+                "plugins = discover_plugins(); assert plugins and len(plugins) == 19; "
+                "factories = {entry.plugin_id: load_factory(entry)[1] for entry in plugins}; "
+                "assert tuple(factories['chatgpt'].registry) == ('install',); "
+                "from setup_system.infrastructure.discovery.native_loader import native_mechanics; "
                 "from setup_system.runtime.provider_selection import ProviderSelection; "
-                "registry = Registry(ProviderSelection({}), discover_plugins()); "
-                "assert len(registry.installed) >= 2; "
-                "assert not any(item.error for item in registry.installed.values()), "
-                "[(item.candidate.plugin_id, item.error) "
-                "for item in registry.installed.values() if item.error]",
+                "assert native_mechanics(ProviderSelection({})) is not None",
             ],
             cwd=root,
             env=env,
             check=True,
         )
+
+        for name in ("setup-system-native", "setup-system-platform"):
+            subprocess.run(
+                [str(environment / "bin" / name), "--help"], cwd=root, env=env, check=True
+            )
 
 
 if __name__ == "__main__":
